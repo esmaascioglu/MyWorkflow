@@ -169,4 +169,6 @@ def queue_background(ctx: Ctx) -> int | None:
     if ctx.config.embed_active:
         jobs.enqueue(ctx, "embed", "all")
         jobs.enqueue(ctx, "cards", "all")
+    if ctx.config.enrich_enabled:
+        jobs.enqueue(ctx, "enrich", "all")
     return jobs.start_background(ctx)

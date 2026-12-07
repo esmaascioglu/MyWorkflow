@@ -673,6 +673,48 @@ def bench_embed(model_list: str, set_path: Path | None, ks: str, keep: bool) -> 
     click.echo(f"report: {result.report_path}")
 
 
+# ---- enrichment --------------------------------------------------------------------------
+
+
+@cli.group()
+def enrich() -> None:
+    """Inferred notes written by a language model (off unless you run or enable it)."""
+
+
+@enrich.command("run")
+@click.option("--max-nodes", type=click.IntRange(1, 10000), default=None)
+@click.option("--node", "node_id", default=None, help="Enrich one node.")
+def enrich_run(max_nodes: int | None, node_id: str | None) -> None:
+    """Describe important nodes with the configured command (sends their code to it)."""
+    from esworkflow.enrich.job import run_enrich
+
+    ctx = open_brain()
+    report = run_enrich(ctx, max_nodes=max_nodes, node=node_id)
+    click.echo(
+        f"enrich: {len(report.written)} written, {len(report.cached)} from cache, "
+        f"{len(report.kept)} kept (edited by a person), {len(report.failed)} failed; "
+        f"{report.calls} model call(s)"
+    )
+    for failed, reason in report.failed:
+        click.echo(f"  failed {failed}: {reason}")
+    if report.failed and not report.written and not report.cached:
+        sys.exit(EXIT_FAILED)
+
+
+@enrich.command("status")
+def enrich_status_cmd() -> None:
+    from esworkflow.enrich.job import enrich_status
+
+    ctx = open_brain()
+    data = enrich_status(ctx)
+    click.echo(
+        f"enrichment {'enabled' if data['enabled'] else 'off'} (command: "
+        f"{' '.join(data['command'])}); {data['enriched_notes']} enriched notes for "
+        f"{data['internal_nodes']} internal nodes ({data['share']:.0%}); "
+        f"{data['cache_entries']} cached answers"
+    )
+
+
 # ---- memory ------------------------------------------------------------------------------
 
 

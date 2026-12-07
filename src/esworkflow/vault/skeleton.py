@@ -139,6 +139,9 @@ class _Writer:
         text = frontmatter.dump(meta, body)
         data = text.encode("utf-8")
         existing = self.registry.get(rel)
+        if existing is not None and existing.get("generated_by") == "es-enrich" and path.exists():
+            self.report.unchanged.append(rel)  # the enriched note replaces the skeleton note
+            return
         if path.exists():
             current = path.read_bytes()
             if existing is None or sha1_bytes(current) != existing.get("generated_hash"):
