@@ -125,7 +125,27 @@ def review_submit(
     )
 
 
+def _start_embed_servers() -> None:
+    """Start the configured local embedding servers that are down, so `locate` has vectors in
+    this session. Runs in a thread: the MCP handshake never waits for it. Never raises."""
+    try:
+        from esworkflow.brain import open_ctx
+        from esworkflow.embed.server import ensure_running
+
+        ctx = open_ctx(tools._cwd())
+    except Exception:  # noqa: BLE001 - no brain or an unreadable config: nothing to start
+        return
+    try:
+        for line in ensure_running(ctx, wait_seconds=120):
+            tools.log.info("embedding server: %s", line)
+    finally:
+        ctx.close()
+
+
 def main() -> None:
+    import threading
+
+    threading.Thread(target=_start_embed_servers, name="embed-start", daemon=True).start()
     mcp.run()
 
 

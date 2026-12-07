@@ -37,6 +37,15 @@ def open_brain(cwd: Path | None = None):
         fail(str(exc))
 
 
+def start_embed_servers(ctx, keys: list[str] | None = None) -> None:
+    """Start the local embedding servers that are down and have a `start_command`: those of
+    `keys`, or of the configured roles."""
+    from esworkflow.embed.server import ensure_running
+
+    for line in ensure_running(ctx, keys):
+        click.echo(f"es: {line}", err=True)
+
+
 def repo_target(ctx, target: str) -> str:
     """A target as the library expects it: a node id or a repo-relative file path.
 
@@ -548,6 +557,8 @@ def jobs_run(kinds: tuple[str, ...], max_seconds: float | None) -> None:
     from esworkflow import jobs as jobs_mod
 
     ctx = open_brain()
+    if jobs_mod.lock_holder(ctx) is None and jobs_mod.has_queued(ctx, ("embed", "cards")):
+        start_embed_servers(ctx)
     report = jobs_mod.run_with_lock(ctx, kinds or None, max_seconds=max_seconds)
     if report is None:
         click.echo(f"a worker is already running (pid {jobs_mod.lock_holder(ctx)})")
@@ -603,6 +614,7 @@ def embed_run() -> None:
     from esworkflow.embed.pipeline import embed_pending
 
     ctx = open_brain()
+    start_embed_servers(ctx)
 
     def progress(done: int, total: int) -> None:
         click.echo(f"\rembedded {done}/{total}", nl=False, err=True)
@@ -640,6 +652,7 @@ def embed_use(model_key: str, role: str, wait: bool) -> None:
     from esworkflow.embed.pipeline import use_model
 
     ctx = open_brain()
+    start_embed_servers(ctx, [model_key])
     try:
         report = use_model(ctx, model_key, role, inline=wait)
     except (ModelError, EmbedError, store.VectorsUnavailable) as exc:
@@ -695,6 +708,7 @@ def bench_embed(model_list: str, set_path: Path | None, ks: str, keep: bool, rol
     from esworkflow.embed.models import ModelError
 
     ctx = open_brain()
+    start_embed_servers(ctx, [m.strip() for m in model_list.split(",") if m.strip()])
     try:
         k_values = tuple(int(k) for k in ks.split(",") if k.strip())
         result = run_bench(

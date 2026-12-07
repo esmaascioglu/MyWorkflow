@@ -29,6 +29,8 @@ These rules come from the product spec.
   runs use the developer's test project (see the test project rules below).
 - It runs on macOS (arm64 and x86_64) and Linux. No code path may depend on one operating system,
   one CPU or a GPU. Use `pathlib` for paths. The only external program the core may call is `git`.
+  The one exception: the embedding server `start_command` the developer sets in `.es/config.toml`
+  (see DECISIONS.md).
 - Python 3.11 or newer. The target repositories it indexes contain Python code.
 
 **Safety**

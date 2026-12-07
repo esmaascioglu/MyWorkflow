@@ -131,6 +131,22 @@ model = "<text model id on that server>"
 kind = "local"
 ```
 
+To have es start a local server that is down, give its model a `start_command` (a list of
+arguments, or one string):
+
+```toml
+[embed.models.code-local]
+base_url = "http://127.0.0.1:8081/v1"
+model = "<code model id on that server>"
+start_command = ["~/models/embed-servers.sh", "start"]   # or ["llama-server", "-m", ...]
+```
+
+es runs it, detached and with its output in `.es/logs/embed-server.log`, when the brain MCP
+server starts with a session, and before `es jobs run` (embedding jobs), `es embed run`,
+`es embed use` and `es bench embed`, then waits until the server answers. It only starts servers
+whose `base_url` is on this machine, never from a hook, and runs one command once for models that
+share it. The server keeps running after the session ends; stop it yourself.
+
 "OpenAI-compatible" only names the HTTP request format (`POST /v1/embeddings`); `llama-server`,
 vLLM and Ollama all speak it locally, with no account and no cost. The code model also embeds
 mistakes and claims, so they can be compared with code (similar past mistakes, outdated claims).

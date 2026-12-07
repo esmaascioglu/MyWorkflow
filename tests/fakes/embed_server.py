@@ -48,7 +48,7 @@ class FakeEmbedServer:
         assert self._httpd is not None
         return f"http://127.0.0.1:{self._httpd.server_address[1]}/v1"
 
-    def start(self) -> FakeEmbedServer:
+    def start(self, port: int = 0) -> FakeEmbedServer:
         server = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -93,7 +93,7 @@ class FakeEmbedServer:
                 self.end_headers()
                 self.wfile.write(raw)
 
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
         return self
 
@@ -102,3 +102,23 @@ class FakeEmbedServer:
             self._httpd.shutdown()
             self._httpd.server_close()
             self._httpd = None
+
+
+def _main(argv: list[str]) -> None:
+    """`python embed_server.py PORT PIDFILE`: serve on 127.0.0.1:PORT until killed (tests of
+    `start_command`)."""
+    import os
+    import time
+
+    port, pid_file = int(argv[0]), argv[1]
+    FakeEmbedServer().start(port)
+    with open(pid_file, "w") as fh:
+        fh.write(str(os.getpid()))
+    while True:
+        time.sleep(3600)
+
+
+if __name__ == "__main__":
+    import sys
+
+    _main(sys.argv[1:])

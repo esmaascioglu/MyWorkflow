@@ -40,6 +40,9 @@ OPTIONAL_SECTIONS = """
 # base_url = "http://127.0.0.1:8080/v1"  # any server that offers /v1/embeddings
 # model = "<embedding model id on that server>"
 # kind = "local"
+# start_command = ["llama-server", "-m", "<model>.gguf", "--embeddings", "--port", "8080"]
+#                                        # optional: es starts a local server that is down
+#                                        # (MCP server start, es jobs run, es embed, es bench)
 #
 # [embed.models.hosted-example]
 # base_url = "https://api.example-provider.com/v1"
