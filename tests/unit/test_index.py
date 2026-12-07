@@ -34,6 +34,7 @@ def test_second_full_index_parses_nothing(brain):
     assert report.files_parsed == 0
     assert report.cache_hits == report.files_seen > 0
     assert report.snapshot_id is None
+    assert report.edges_total > 0  # totals are reported even when nothing changed
     assert ctx.conn.execute("SELECT count(*) FROM snapshots").fetchone()[0] == snaps
 
 

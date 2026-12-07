@@ -198,3 +198,31 @@ def test_graph_code_never_imports_or_executes():
         text = file.read_text()
         for word in ("importlib", "exec(", "eval(", "__import__"):
             assert word not in text, f"{word} used in {file}"
+
+
+def test_source_text_with_unicode_and_form_feed():
+    src = 'x = "ü"; f = lambda: 0\n\x0c\ndef g():\n    return h["é"](1)\n'
+    pf = parse_source(src, "m.py", "m")
+    g = next(n for n in pf.nodes if n.id == "m.g")
+    assert g.start_line == 3 and g.text.startswith("def g():")
+    res = resolve_full([pf], {n.id for n in pf.nodes})
+    assert 'unresolved:h["é"]' in {e.target for e in res.edges}
+
+
+def test_future_import_is_not_a_dependency():
+    pf = parse_source("from __future__ import annotations\nimport os\n", "m.py", "m")
+    res = resolve_full([pf], {n.id for n in pf.nodes})
+    assert [e.target for e in res.edges if e.type == "imports"] == ["os"]
+
+
+def test_large_file_parses_in_linear_time():
+    # Regression: ast.get_source_segment re-split the whole file for every reference, which
+    # made a 66-file project take 31 s. One file with 4,000 calls must parse quickly.
+    import time
+
+    body = "".join(f"    helper_{i % 50}(value).attr_{i}(x)\n" for i in range(4000))
+    src = "def run(value, x):\n" + body
+    start = time.perf_counter()
+    pf = parse_source(src, "big.py", "big")
+    assert time.perf_counter() - start < 3.0
+    assert len(pf.raw_refs) >= 8000

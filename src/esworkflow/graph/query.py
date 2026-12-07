@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import difflib
 import re
 from dataclasses import dataclass
 
@@ -164,6 +163,8 @@ def file_paths(ctx) -> list[str]:
 
 
 def suggest(ctx, text: str, n: int = 5) -> list[str]:
+    import difflib
+
     ids = all_current_ids(ctx) + file_paths(ctx)
     close = difflib.get_close_matches(text, ids, n=n, cutoff=0.6)
     if len(close) < n:  # also suggest ids that end with the given short name

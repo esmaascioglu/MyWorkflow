@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import subprocess
 
 
 class GitError(RuntimeError):
@@ -15,6 +18,8 @@ class NotAGitRepo(GitError):
 
 
 def _run(cwd: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[bytes]:
+    import subprocess  # lazy: hooks often never start git
+
     try:
         proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, check=False)
     except FileNotFoundError as exc:  # git missing, or cwd missing

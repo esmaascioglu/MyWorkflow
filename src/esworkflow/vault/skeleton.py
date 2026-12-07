@@ -107,7 +107,7 @@ def _signature(text: str, kind: str) -> str:
         if stripped.startswith((keyword, "async def ")):
             sig = [stripped]
             j = i
-            while not sig[-1].rstrip().endswith(":") and j + 1 < len(lines) and len(sig) < 10:
+            while not sig[-1].rstrip().endswith(":") and j + 1 < len(lines) and len(sig) < 60:
                 j += 1
                 sig.append(lines[j].strip())
             return " ".join(sig)

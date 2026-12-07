@@ -203,13 +203,18 @@ class _Run:
             self._parsed_cache[rel_path] = parse_source(text, rel_path, module_id(ctx, rel_path))
         deleted = sorted({p for p in deleted if p in stored})
 
-        if not to_parse and not deleted:
-            report.duration_ms = (time.perf_counter() - start) * 1000
-            return report
-
-        with db.transaction(self.conn):
-            self._apply(to_parse, deleted)
+        if to_parse or deleted:
+            with db.transaction(self.conn):
+                self._apply(to_parse, deleted)
         report.snapshot_id = self.snapshot_id
+        report.edges_total = self.conn.execute(
+            "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL", (ctx.branch,)
+        ).fetchone()[0]
+        report.unresolved_edges = self.conn.execute(
+            "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL "
+            "AND target LIKE 'unresolved:%'",
+            (ctx.branch,),
+        ).fetchone()[0]
         report.duration_ms = (time.perf_counter() - start) * 1000
         return report
 
@@ -282,14 +287,6 @@ class _Run:
             )
         self._update_edges({pf.path for pf in to_resolve} | set(deleted), resolution.edges)
 
-        report.edges_total = conn.execute(
-            "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL", (ctx.branch,)
-        ).fetchone()[0]
-        report.unresolved_edges = conn.execute(
-            "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL "
-            "AND target LIKE 'unresolved:%'",
-            (ctx.branch,),
-        ).fetchone()[0]
         report.nodes_added = len(report.added)
         report.nodes_modified = len(report.modified)
         report.nodes_deleted = len(report.deleted)

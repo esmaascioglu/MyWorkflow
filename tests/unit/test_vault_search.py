@@ -112,3 +112,13 @@ def test_split_parts():
     text = "".join(f"line {i} " + "x" * 60 + "\n" for i in range(100))
     parts = split_parts(text)
     assert len(parts) > 1 and "".join(parts) == text
+
+
+def test_long_signature_is_not_cut():
+    text = (
+        "def scan(\n"
+        + "".join(f"    arg_{i}: int,\n" for i in range(14))
+        + ") -> list[\n    int\n]:\n    pass\n"
+    )
+    sig = skeleton._signature(text, "function")
+    assert sig.startswith("def scan(") and sig.endswith("]:") and "arg_13" in sig

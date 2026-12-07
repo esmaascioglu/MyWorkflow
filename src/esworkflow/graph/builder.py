@@ -15,6 +15,15 @@ from pathlib import Path, PurePosixPath
 from esworkflow.graph.model import Binding, Node, ParsedFile, RawRef, content_hash
 
 _WS = re.compile(r"\s+")
+_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$")
+
+
+def split_lines(source: str) -> list[str]:
+    """Lines with their endings, split only on \\n, \\r\\n and \\r, as `ast` counts them
+    (str.splitlines would also split on form feeds and other characters)."""
+    return _LINE.findall(source)
+
+
 _FUNC_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef)
 _COMP_TYPES = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
 
@@ -91,7 +100,7 @@ class _Ctx:
 class _Builder:
     def __init__(self, source: str, rel_path: str, module_id: str):
         self.source = source
-        self.lines = source.splitlines(keepends=True)
+        self.lines = split_lines(source)
         self.path = rel_path
         self.module_id = module_id
         is_package = PurePosixPath(rel_path).name == "__init__.py"
@@ -107,8 +116,23 @@ class _Builder:
 
     # ---- helpers -------------------------------------------------------------------------
 
+    def _segment(self, expr: ast.AST) -> str | None:
+        """Source text of a node. Column offsets are UTF-8 byte offsets."""
+        try:
+            first, last = expr.lineno - 1, expr.end_lineno - 1  # type: ignore[attr-defined]
+            col, end_col = expr.col_offset, expr.end_col_offset  # type: ignore[attr-defined]
+        except AttributeError:
+            return None
+        if first < 0 or last >= len(self.lines) or end_col is None:
+            return None
+        if first == last:
+            return self.lines[first].encode()[col:end_col].decode("utf-8", "replace")
+        head = self.lines[first].encode()[col:].decode("utf-8", "replace")
+        tail = self.lines[last].encode()[:end_col].decode("utf-8", "replace")
+        return head + "".join(self.lines[first + 1 : last]) + tail
+
     def _text(self, expr: ast.AST) -> str:
-        seg = ast.get_source_segment(self.source, expr)
+        seg = self._segment(expr)
         if seg is None:
             try:
                 seg = ast.unparse(expr)
@@ -386,6 +410,8 @@ class _Builder:
                 base = pkg or None
         else:
             base = s.module
+        if base == "__future__":
+            return  # a compiler directive, not a dependency
         if base is None:
             text = "." * s.level + (s.module or "")
             self._ref("import", ctx, "opaque", (), text, s.lineno, self.module_id)
