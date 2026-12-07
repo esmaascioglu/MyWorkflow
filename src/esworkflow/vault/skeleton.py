@@ -9,17 +9,16 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
-import os
 from collections import defaultdict
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from esworkflow import db, gitutil
 from esworkflow.graph import query
 from esworkflow.timeutil import utc_now
 from esworkflow.vault import frontmatter
+from esworkflow.vault.files import VAULT, vault_dir, write_atomic  # noqa: F401
 
-VAULT = "vault"
 HOME = "00-Home.md"
 COMPONENTS = "10-Components"
 SYMBOLS = "15-Symbols"
@@ -40,23 +39,12 @@ class VaultReport:
         return len(self.written) + len(self.unchanged) + len(self.kept_edited)
 
 
-def vault_dir(ctx) -> Path:
-    return ctx.brain / VAULT
-
-
 def doc_id_for(kind: str, key: str) -> str:
     return hashlib.sha1(f"{kind}:{key}".encode()).hexdigest()[:12]
 
 
 def sha1_bytes(data: bytes) -> str:
     return "sha1:" + hashlib.sha1(data).hexdigest()
-
-
-def write_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}")
-    tmp.write_bytes(text.encode("utf-8"))
-    os.replace(tmp, path)
 
 
 def link(rel_note: str, label: str) -> str:

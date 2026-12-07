@@ -45,14 +45,35 @@ def instructions_path(ctx) -> Path:
     return adapter_dir(ctx) / "instructions.md"
 
 
-def hook_executable() -> Path:
-    found = shutil.which("es-hook")
+def mcp_config_path(ctx) -> Path:
+    return adapter_dir(ctx) / "claude" / "mcp.json"
+
+
+def executable(name: str) -> Path:
+    found = shutil.which(name)
     if found:
         return Path(found).resolve()
-    candidate = Path(sys.executable).parent / "es-hook"
+    candidate = Path(sys.executable).parent / name
     if candidate.exists():
         return candidate
-    raise SetupError("cannot find the es-hook script: install EsWorkflow (uv tool install .)")
+    raise SetupError(f"cannot find the {name} script: install EsWorkflow (uv tool install .)")
+
+
+def hook_executable() -> Path:
+    return executable("es-hook")
+
+
+def mcp_config(mcp_executable: Path) -> dict:
+    return {
+        "mcpServers": {
+            "brain": {
+                "type": "stdio",
+                "command": str(mcp_executable),
+                "args": [],
+                "env": {"ES_PROVIDER": "claude"},
+            }
+        }
+    }
 
 
 def hook_command(executable: Path, event: str) -> str:
@@ -61,35 +82,32 @@ def hook_command(executable: Path, event: str) -> str:
     return f"{quoted} claude {event}"
 
 
+SESSION_EVENTS = (
+    ("SessionStart", "session-start", 10),
+    ("Stop", "stop", 10),
+    ("SessionEnd", "session-end", 5),
+    ("PreCompact", "pre-compact", 10),
+)
+
+
 def settings(executable: Path) -> dict:
-    return {
-        "hooks": {
-            "PreToolUse": [
-                {
-                    "matcher": MATCHER,
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": hook_command(executable, "pre-edit"),
-                            "timeout": 10,
-                        }
-                    ],
-                }
-            ],
-            "PostToolUse": [
-                {
-                    "matcher": MATCHER,
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": hook_command(executable, "post-edit"),
-                            "timeout": 20,
-                        }
-                    ],
-                }
-            ],
+    def entry(event: str, timeout: int, matcher: str | None = None) -> dict:
+        item: dict = {
+            "hooks": [
+                {"type": "command", "command": hook_command(executable, event), "timeout": timeout}
+            ]
         }
+        if matcher:
+            item = {"matcher": matcher, **item}
+        return item
+
+    hooks = {
+        "PreToolUse": [entry("pre-edit", 10, MATCHER)],
+        "PostToolUse": [entry("post-edit", 20, MATCHER)],
     }
+    for name, event, timeout in SESSION_EVENTS:
+        hooks[name] = [entry(event, timeout)]
+    return {"hooks": hooks}
 
 
 def _write(path: Path, text: str) -> None:
@@ -99,15 +117,19 @@ def _write(path: Path, text: str) -> None:
     os.replace(tmp, path)
 
 
-def setup_claude(ctx, executable: Path | None = None) -> tuple[Path, Path]:
-    executable = executable or hook_executable()
-    _write(settings_path(ctx), json.dumps(settings(executable), indent=2) + "\n")
+def setup_claude(ctx, hook_exe: Path | None = None, mcp_exe: Path | None = None) -> list[Path]:
+    hook_exe = hook_exe or hook_executable()
+    mcp_exe = mcp_exe or executable("es-mcp")
+    _write(settings_path(ctx), json.dumps(settings(hook_exe), indent=2) + "\n")
+    _write(mcp_config_path(ctx), json.dumps(mcp_config(mcp_exe), indent=2) + "\n")
     _write(instructions_path(ctx), INSTRUCTIONS)
-    return settings_path(ctx), instructions_path(ctx)
+    return [settings_path(ctx), mcp_config_path(ctx), instructions_path(ctx)]
 
 
 def is_set_up(ctx) -> bool:
-    return settings_path(ctx).is_file() and instructions_path(ctx).is_file()
+    return all(
+        p.is_file() for p in (settings_path(ctx), mcp_config_path(ctx), instructions_path(ctx))
+    )
 
 
 def cc_argv(ctx, args: list[str]) -> list[str]:
@@ -115,6 +137,8 @@ def cc_argv(ctx, args: list[str]) -> list[str]:
         "claude",
         "--settings",
         str(settings_path(ctx)),
+        "--mcp-config",
+        str(mcp_config_path(ctx)),
         "--append-system-prompt-file",
         str(instructions_path(ctx)),
         *args,

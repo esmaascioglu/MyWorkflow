@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from esworkflow.vault.skeleton import vault_dir, write_atomic
+from esworkflow.vault.files import vault_dir, write_atomic
 
 PAST_MISTAKES = "95-Memory/past-mistakes.md"
 HANDOFF = "90-Sessions/handoff.md"

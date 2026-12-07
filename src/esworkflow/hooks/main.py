@@ -14,7 +14,7 @@ from pathlib import Path
 
 from esworkflow.paths import find_brain
 
-EVENTS = ("pre-edit", "post-edit")
+EVENTS = ("pre-edit", "post-edit", "session-start", "stop", "session-end", "pre-compact")
 PROVIDERS = ("claude",)
 
 
@@ -64,6 +64,54 @@ def _debug_payload(brain: Path, event: str, raw: str) -> None:
     (folder / f"{event}-{stamp}-{os.getpid()}.json").write_text(raw, encoding="utf-8")
 
 
+def _adapter(provider: str):
+    from esworkflow.hooks import claude
+
+    return claude
+
+
+def _edit_event(adapter, event: str, payload: dict, open_ctx) -> str | None:
+    from esworkflow.guard import gates
+
+    req = adapter.edit_request(payload)
+    if req is None:
+        return None
+    ctx = open_ctx(req.cwd, fast=True)
+    try:
+        gate = gates.pre_edit if event == "pre-edit" else gates.post_edit
+        decision = gate(ctx, req)
+    finally:
+        ctx.close()
+    out = adapter.render(event, decision)
+    return json.dumps(out) if out else None
+
+
+def _session_event(adapter, event, payload, ctx, session_id, cwd) -> str | None:
+    from esworkflow.guard import gates
+
+    provider = adapter.PROVIDER
+    if event == "session-start":
+        context = gates.session_start(ctx, session_id, provider, cwd, payload.get("source"))
+        out = adapter.render_session_start(context)
+    elif event == "stop":
+        decision = gates.stop(
+            ctx,
+            session_id,
+            provider,
+            cwd,
+            bool(payload.get("stop_hook_active")),
+            payload.get("last_assistant_message"),
+        )
+        out = adapter.render_stop(decision)
+    elif event == "session-end":
+        gates.session_end(ctx, session_id, provider, cwd)
+        out = None
+    else:  # pre-compact
+        gates.pre_compact(ctx, session_id, provider, cwd)
+        out = None
+    return json.dumps(out) if out else None
+
+
 def run(argv: list[str], stdin: str) -> str | None:
     """Returns the text to print, or None. Never raises."""
     if len(argv) != 2 or argv[0] not in PROVIDERS or argv[1] not in EVENTS:
@@ -84,20 +132,16 @@ def run(argv: list[str], stdin: str) -> str | None:
         if os.environ.get("ES_HOOK_DEBUG") == "1":
             _debug_payload(brain, event, stdin)
         from esworkflow.brain import open_ctx
-        from esworkflow.guard import gates
-        from esworkflow.hooks import claude
 
-        req = claude.edit_request(payload)
-        if req is None:
-            return None
-        ctx = open_ctx(req.cwd, fast=True)
+        adapter = _adapter(provider)
+        if event in ("pre-edit", "post-edit"):
+            return _edit_event(adapter, event, payload, open_ctx)
+        session_id, cwd = adapter.session_fields(payload)
+        ctx = open_ctx(cwd, fast=True)
         try:
-            gate = gates.pre_edit if event == "pre-edit" else gates.post_edit
-            decision = gate(ctx, req)
+            return _session_event(adapter, event, payload, ctx, session_id, cwd)
         finally:
             ctx.close()
-        out = claude.render(event, decision)
-        return json.dumps(out) if out else None
     except Exception:
         _log_error(brain, provider, event, payload, started)
         return None

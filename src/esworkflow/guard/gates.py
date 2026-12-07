@@ -287,3 +287,155 @@ def _post_context(changed: list[str], flagged) -> str:
     if tokens(text) > POST_EDIT_BUDGET:
         text = text[: POST_EDIT_BUDGET * 4 - 1] + "…"
     return text
+
+
+# ---- session events ----------------------------------------------------------------------
+
+SESSION_START_BUDGET = 400  # tokens
+MAX_STOP_BLOCKS = 2
+STOP_REASON = (
+    "This session changed code and has no review yet. Use the brain-review skill now:\n"
+    "call brain.review_start, run the listed tests, judge each invariant, then call "
+    "brain.review_submit\nwith everything you skipped and every mistake. Then write the handoff "
+    "with brain.handoff_write."
+)
+NO_REVIEW_MISTAKE = "session ended without a review"
+
+
+@dataclass
+class StopDecision:
+    action: str  # 'allow' | 'block'
+    reason: str | None = None
+
+
+def _log_event(ctx, session_id, provider, event, action, ms, context=None) -> None:
+    decision = GateDecision(action, None, context, [])
+    with db.transaction(ctx.conn):
+        log_hook(
+            ctx, session_id=session_id, provider=provider, event=event, decision=decision, ms=ms
+        )
+
+
+def handoff_context(h, budget_tokens: int = SESSION_START_BUDGET) -> str:
+    date = (h.created_at or "")[:10]
+    head = (
+        f"Brain handoff from the previous session ({h.provider or 'unknown'}, {date}, "
+        f"branch {h.branch or '?'}):"
+    )
+    fields = [
+        ("goal", h.goal),
+        ("done", "; ".join(h.done)),
+        ("in progress", h.in_progress),
+        ("next", "; ".join(h.next)),
+        ("decisions", "; ".join(h.decisions)),
+        ("open questions", "; ".join(h.open_questions)),
+        ("resume", h.resume_cmd),
+    ]
+    lines = [head]
+    for name, value in fields:
+        if not value:
+            continue
+        line = f"{name}: {value}"
+        if tokens("\n".join([*lines, line])) > budget_tokens:
+            room = budget_tokens * 4 - len("\n".join(lines)) - 2
+            if room > 40:
+                lines.append(line[: room - 1] + "…")
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def session_start(ctx, session_id: str, provider: str, cwd, source: str | None) -> str | None:
+    from esworkflow import sessions
+    from esworkflow.memory import handoff
+
+    started = time.perf_counter()
+    session = sessions.touch(ctx, session_id, provider, Path(cwd))
+    found = None
+    if source in ("compact", "resume"):
+        found = handoff.own_latest(ctx, session_id)
+    if found is None:
+        found = handoff.read_handoff(ctx, session)
+    context = handoff_context(found) if found else None
+    _log_event(
+        ctx,
+        session_id,
+        provider,
+        "session-start",
+        "allow",
+        (time.perf_counter() - started) * 1000,
+        context,
+    )
+    return context
+
+
+def stop(
+    ctx,
+    session_id: str,
+    provider: str,
+    cwd,
+    already_continued: bool,
+    last_message: str | None,
+) -> StopDecision:
+    from esworkflow import sessions
+    from esworkflow.memory import handoff, mistakes
+    from esworkflow.review.review import last_change_rowid, review_covers_changes
+
+    started = time.perf_counter()
+    session = sessions.touch(ctx, session_id, provider, Path(cwd))
+    sessions.set_last_message(ctx, session_id, last_message)
+    decision = StopDecision("allow")
+    if last_change_rowid(ctx, session_id) and not review_covers_changes(ctx, session_id):
+        if session.stop_blocks >= MAX_STOP_BLOCKS:
+            already = ctx.conn.execute(
+                "SELECT 1 FROM mistakes WHERE session_id = ? AND what = ?",
+                (session_id, NO_REVIEW_MISTAKE),
+            ).fetchone()
+            if already is None:
+                mistakes.log_mistake(
+                    ctx, "other", NO_REVIEW_MISTAKE, "", [], detected_by="check", session=session
+                )
+                handoff.mechanical_handoff(ctx, session, last_message)
+        else:
+            sessions.add_stop_block(ctx, session_id)
+            decision = StopDecision("block", STOP_REASON)
+    _log_event(
+        ctx,
+        session_id,
+        provider,
+        "stop",
+        decision.action if decision.action == "block" else "allow",
+        (time.perf_counter() - started) * 1000,
+    )
+    return decision
+
+
+def session_end(ctx, session_id: str, provider: str, cwd) -> None:
+    from esworkflow import sessions
+    from esworkflow.memory import episodes, handoff
+    from esworkflow.review.review import last_change_rowid
+
+    started = time.perf_counter()
+    session = sessions.touch(ctx, session_id, provider, Path(cwd))
+    sessions.end(ctx, session_id)
+    episodes.write_episode(ctx, session_id)
+    changes = last_change_rowid(ctx, session_id)
+    if changes and not handoff.has_agent_handoff(ctx, session_id):
+        own = handoff.own_latest(ctx, session_id)
+        if own is None or not own.mechanical:
+            handoff.mechanical_handoff(ctx, session, session.last_message)
+    _log_event(
+        ctx, session_id, provider, "session-end", "allow", (time.perf_counter() - started) * 1000
+    )
+
+
+def pre_compact(ctx, session_id: str, provider: str, cwd) -> None:
+    from esworkflow import sessions
+    from esworkflow.memory import handoff
+
+    started = time.perf_counter()
+    session = sessions.touch(ctx, session_id, provider, Path(cwd))
+    handoff.mechanical_handoff(ctx, session, session.last_message)
+    _log_event(
+        ctx, session_id, provider, "pre-compact", "allow", (time.perf_counter() - started) * 1000
+    )

@@ -12,7 +12,7 @@ SNIPPET = """
 import io, json, sys
 from esworkflow.hooks import main
 payload = sys.stdin.read()
-for event in ("pre-edit", "post-edit"):
+for event in ("session-start", "pre-edit", "post-edit", "stop", "pre-compact", "session-end"):
     main.run(["claude", event], payload)
 bad = [m for m in {forbidden!r} if m in sys.modules]
 print(json.dumps(bad))
@@ -44,4 +44,8 @@ def test_hook_does_not_import_heavy_modules(brain):
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == []
     rows = brain.db.execute("SELECT event, error FROM hook_log WHERE session_id='imports'")
-    assert [(r["event"], r["error"]) for r in rows] == [("pre-edit", None), ("post-edit", None)]
+    events = [(r["event"], r["error"]) for r in rows]
+    assert events == [
+        (e, None)
+        for e in ("session-start", "pre-edit", "post-edit", "stop", "pre-compact", "session-end")
+    ]

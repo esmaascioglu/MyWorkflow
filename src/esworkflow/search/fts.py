@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 
 from esworkflow import db
 from esworkflow.tokens import tokens
-from esworkflow.vault import frontmatter, skeleton
 
 SPLIT_ABOVE = 800
 PART_SIZE = 600
@@ -63,6 +62,8 @@ def split_parts(text: str) -> list[str]:
 
 
 def rebuild_chunks(ctx) -> ChunkReport:
+    from esworkflow.vault import frontmatter, skeleton  # yaml: never on the hook path
+
     conn = ctx.conn
     report = ChunkReport()
     wanted: dict[tuple[str, str, int, str], dict] = {}

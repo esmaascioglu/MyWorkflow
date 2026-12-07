@@ -11,7 +11,14 @@ from esworkflow.guard.gates import EditRequest, GateDecision
 
 PROVIDER = "claude"
 MAX_CONTEXT_CHARS = 9_500  # Claude Code caps additionalContext at 10,000 characters
-EVENT_NAMES = {"pre-edit": "PreToolUse", "post-edit": "PostToolUse"}
+EVENT_NAMES = {
+    "pre-edit": "PreToolUse",
+    "post-edit": "PostToolUse",
+    "session-start": "SessionStart",
+    "stop": "Stop",
+    "session-end": "SessionEnd",
+    "pre-compact": "PreCompact",
+}
 
 
 def edit_request(payload: dict) -> EditRequest | None:
@@ -65,3 +72,25 @@ def render(event: str, decision: GateDecision | None) -> dict | None:
             }
         }
     return None
+
+
+def session_fields(payload: dict) -> tuple[str, Path]:
+    return str(payload.get("session_id") or "unknown"), Path(payload.get("cwd") or ".")
+
+
+def render_session_start(context: str | None) -> dict | None:
+    if not context:
+        return None
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": _cap(context),
+        }
+    }
+
+
+def render_stop(decision) -> dict | None:
+    """Block: `{"decision": "block", "reason": ...}`. Allow: print nothing."""
+    if decision is None or decision.action != "block":
+        return None
+    return {"decision": "block", "reason": decision.reason or ""}

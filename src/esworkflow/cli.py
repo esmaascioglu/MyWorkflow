@@ -468,11 +468,11 @@ def setup_claude_cmd() -> None:
 
     ctx = open_brain()
     try:
-        settings, instructions = setup_claude(ctx)
+        written = setup_claude(ctx)
     except SetupError as exc:
         fail(str(exc))
-    click.echo(f"wrote {settings}")
-    click.echo(f"wrote {instructions}")
+    for path in written:
+        click.echo(f"wrote {path}")
     click.echo("start Claude Code with the gates attached: es cc")
 
 
