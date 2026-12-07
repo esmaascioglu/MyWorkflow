@@ -17,10 +17,10 @@ QUERY_TIMEOUT = 5.0
 log = logging.getLogger("esworkflow.embed")
 
 
-def usable(ctx) -> models.Model | None:
-    """The ready model when vectors can be used here, else None (never raises)."""
+def usable(ctx, role: str = "code") -> models.Model | None:
+    """The role's ready model when vectors can be used here, else None (never raises)."""
     try:
-        model = models.ready(ctx)
+        model = models.ready(ctx, role)
         if model is None:
             return None
         store.enable(ctx.conn)
@@ -63,9 +63,9 @@ def similar_mistakes(ctx, node_id: str, k: int = 5, minimum: float = SIMILAR_MIN
     return out
 
 
-def text_vector(ctx, text: str) -> list[float] | None:
+def text_vector(ctx, text: str, role: str = "text") -> list[float] | None:
     """One embedding call with a short timeout and no retries; None on any problem."""
-    model = usable(ctx)
+    model = usable(ctx, role)
     if model is None:
         return None
     try:
@@ -83,8 +83,9 @@ def text_vector(ctx, text: str) -> list[float] | None:
 
 
 def lesson_match(ctx, kind: str, vector: list[float], minimum: float = LESSON_MIN) -> str | None:
-    """The newest lesson of this kind with a mistake whose chunk is at least `minimum` similar."""
-    model = usable(ctx)
+    """The newest lesson of this kind with a mistake whose chunk is at least `minimum` similar
+    (mistake against mistake: the text model)."""
+    model = usable(ctx, "text")
     if model is None:
         return None
     for lesson in ctx.conn.execute(

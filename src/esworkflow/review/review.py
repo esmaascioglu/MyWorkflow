@@ -391,7 +391,7 @@ def after_review(ctx, session_id: str) -> None:
         detect_stale(ctx, changed or None)
     except Exception:  # noqa: BLE001
         pass
-    if ctx.config.embed_active and changed:
+    if ctx.config.embed_roles and changed:
         try:
             from esworkflow.embed.pipeline import embed_pending
 

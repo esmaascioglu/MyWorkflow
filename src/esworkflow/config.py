@@ -30,7 +30,9 @@ DEFAULT_ENRICH_COMMAND = (
 OPTIONAL_SECTIONS = """
 # ---- optional (sprint 3): embeddings, hybrid search, stale notes, enrichment ----
 # [embed]
-# active = ""                            # empty means: no embeddings, keyword search only
+# code = ""                              # model for code; empty: no embeddings for code
+# text = ""                              # model for notes, claims, episodes, mistakes
+# active = ""                            # one model for both roles (used when code/text unset)
 # batch_size = 32
 # timeout_seconds = 60
 #
@@ -110,6 +112,21 @@ class Config:
     @property
     def embed_active(self) -> str:
         return str(self.section("embed").get("active", "") or "")
+
+    @property
+    def embed_code(self) -> str:
+        """Model for code chunks and code search (falls back to `active`)."""
+        return str(self.section("embed").get("code", "") or "") or self.embed_active
+
+    @property
+    def embed_text(self) -> str:
+        """Model for notes, claims, episodes and mistakes (falls back to `active`)."""
+        return str(self.section("embed").get("text", "") or "") or self.embed_active
+
+    @property
+    def embed_roles(self) -> dict[str, str]:
+        """{'code': key, 'text': key} for the roles that have a model."""
+        return {r: k for r, k in (("code", self.embed_code), ("text", self.embed_text)) if k}
 
     @property
     def embed_batch_size(self) -> int:

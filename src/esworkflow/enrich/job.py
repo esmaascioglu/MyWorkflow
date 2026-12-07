@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -44,6 +45,20 @@ def command(ctx) -> list[str]:
     return cmd
 
 
+PAID_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+
+
+def child_env(ctx) -> dict[str, str]:
+    """The environment of the enrichment command. API key variables are removed unless
+    `[enrich] allow_api_key = true`, so the Claude CLI uses the subscription login and never a
+    pay-per-use key."""
+    env = dict(os.environ)
+    if not bool(ctx.config.section("enrich").get("allow_api_key", False)):
+        for name in PAID_KEYS:
+            env.pop(name, None)
+    return env
+
+
 def run_model(ctx, prompt: str) -> str:
     """Run the configured command with the prompt on stdin; its stdout."""
     cmd = command(ctx)
@@ -58,6 +73,7 @@ def run_model(ctx, prompt: str) -> str:
                 text=True,
                 cwd=folder,
                 timeout=ctx.config.enrich_timeout,
+                env=child_env(ctx),
             )
         except FileNotFoundError as exc:
             raise EnrichError(f"the enrichment command {cmd[0]!r} was not found") from exc

@@ -196,15 +196,16 @@ def status(as_json: bool) -> None:
     )
     job_counts = ", ".join(f"{k} {v}" for k, v in sorted(data["jobs"].items())) or "none"
     click.echo(f"jobs: {job_counts}")
-    if data["embed_model"]:
-        share = data["chunks_embedded_share"]
-        click.echo(
-            f"embeddings: model {data['embed_model']} ({data['embed_model_state']}"
-            + (f", dim {data['embed_dim']}" if data["embed_dim"] else "")
-            + f"), {0 if share is None else share:.0%} of chunks embedded"
-        )
+    if data["embed_roles"]:
+        for role, info in data["embed_roles"].items():
+            share = info["embedded_share"]
+            click.echo(
+                f"embeddings ({role}): model {info['model']} ({info['state']}"
+                + (f", dim {info['dim']}" if info["dim"] else "")
+                + f"), {0 if share is None else share:.0%} of its chunks embedded"
+            )
     else:
-        click.echo("embeddings: off (keyword search only; set [embed] active to switch on)")
+        click.echo("embeddings: off (keyword search only; set [embed] code and text to switch on)")
     if data["vectors_available"] is False:
         click.echo(f"vectors: {data['vectors_reason']}")
     by_status = ", ".join(f"{k} {v}" for k, v in sorted(data["notes_by_status"].items()))
@@ -622,9 +623,17 @@ def embed_run() -> None:
 
 @embed.command("use")
 @click.argument("model_key")
+@click.option(
+    "--role",
+    type=click.Choice(["code", "text", "both"]),
+    default="both",
+    show_default=True,
+    help="Which chunks the model serves.",
+)
 @click.option("--wait", is_flag=True, help="Embed now instead of in the background.")
-def embed_use(model_key: str, wait: bool) -> None:
-    """Switch to another model from [embed.models]; the old one serves until it is ready."""
+def embed_use(model_key: str, role: str, wait: bool) -> None:
+    """Switch a role to another model from [embed.models]; the old one serves until the new
+    one is ready."""
     from esworkflow.embed import store
     from esworkflow.embed.client import EmbedError
     from esworkflow.embed.models import ModelError
@@ -632,11 +641,11 @@ def embed_use(model_key: str, wait: bool) -> None:
 
     ctx = open_brain()
     try:
-        report = use_model(ctx, model_key, inline=wait)
+        report = use_model(ctx, model_key, role, inline=wait)
     except (ModelError, EmbedError, store.VectorsUnavailable) as exc:
         fail(str(exc))
     if report is None:
-        click.echo(f"{model_key}: building in the background; follow it with es status")
+        click.echo(f"{model_key} ({role}): building in the background; follow it with es status")
     elif report.ready:
         click.echo(
             f"{model_key} is active: {report.embedded} embedded, {report.cache_hits} from cache"
@@ -672,7 +681,14 @@ def bench_init() -> None:
 @click.option("--set", "set_path", type=click.Path(path_type=Path), default=None)
 @click.option("--k", "ks", default="5,10", show_default=True)
 @click.option("--keep", is_flag=True, help="Keep the temporary vector tables.")
-def bench_embed(model_list: str, set_path: Path | None, ks: str, keep: bool) -> None:
+@click.option(
+    "--role",
+    type=click.Choice(["code", "text"]),
+    default="code",
+    show_default=True,
+    help="code: search code chunks; text: search notes, claims, episodes, mistakes.",
+)
+def bench_embed(model_list: str, set_path: Path | None, ks: str, keep: bool, role: str) -> None:
     """Recall@k, MRR, latency and throughput of each model in fts, vec and hybrid modes."""
     from esworkflow.embed import store
     from esworkflow.embed.bench import run_bench, table_lines

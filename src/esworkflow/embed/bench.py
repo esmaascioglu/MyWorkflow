@@ -63,6 +63,7 @@ class BenchResult:
     fts: ModeResult
     models: list[ModelResult]
     report_path: Path | None = None
+    role: str = "code"
 
 
 def evals_path(ctx) -> Path:
@@ -118,11 +119,12 @@ def _finish(mode: ModeResult, ks, latencies: list[float]) -> None:
         mode.p95_ms = ordered[max(0, round(0.95 * len(ordered)) - 1)]
 
 
-def _code_rows(ctx) -> list:
+def _rows(ctx, kinds: tuple[str, ...]) -> list:
+    marks = ",".join("?" * len(kinds))
     return ctx.conn.execute(
-        "SELECT id, kind, path, branch, content_hash, text FROM chunks WHERE kind = 'code' "
-        "AND branch = ? ORDER BY id",
-        (ctx.branch,),
+        f"SELECT id, kind, path, branch, content_hash, text FROM chunks WHERE kind IN ({marks}) "
+        f"AND (branch = ? OR branch = '') ORDER BY id",
+        (*kinds, ctx.branch),
     ).fetchall()
 
 
@@ -160,7 +162,7 @@ def _embed_into(ctx, key: str, client, table: str, rows, result: ModelResult) ->
                         datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     ),
                 )
-                store.upsert(ctx.conn, table, row["id"], vector, "code", ctx.branch, "")
+                store.upsert(ctx.conn, table, row["id"], vector, row["kind"], row["branch"], "")
     result.embedded = len(misses)
     result.throughput = len(misses) / spent if spent > 0 else 0.0
 
@@ -173,7 +175,13 @@ def run_bench(
     *,
     keep: bool = False,
     clients: dict | None = None,
+    role: str = "code",
 ) -> BenchResult:
+    from esworkflow.embed.models import SEARCH_KINDS
+
+    if role not in SEARCH_KINDS:
+        raise ValueError("role must be code or text")
+    kinds = SEARCH_KINDS[role]
     store.enable(ctx.conn)
     set_path = set_path or evals_path(ctx)
     queries, skipped = load_set(ctx, set_path)
@@ -184,14 +192,14 @@ def run_bench(
     keyword_lists, fts_ms = [], []
     for q in queries:
         started = time.perf_counter()
-        keyword = search_chunks(ctx, q["query"], LIST_SIZE, ["code"])
+        keyword = search_chunks(ctx, q["query"], LIST_SIZE, list(kinds))
         nodes = _nodes(rank(ctx, keyword, []))
         fts_ms.append((time.perf_counter() - started) * 1000)
         keyword_lists.append(keyword)
         _score(fts, q["relevant"], nodes, ks)
     _finish(fts, ks, fts_ms)
 
-    rows = _code_rows(ctx)
+    rows = _rows(ctx, kinds)
     results = []
     for key in model_keys:
         cfg = models.model_config(ctx, key)
@@ -214,10 +222,15 @@ def run_bench(
             for q, keyword in zip(queries, keyword_lists, strict=True):
                 started = time.perf_counter()
                 qvec = client.embed([q["query"]])[0]
-                found = [
-                    cid
-                    for cid, _ in store.knn(ctx.conn, table, qvec, LIST_SIZE, "code", [ctx.branch])
-                ]
+                hits: list[tuple[float, int]] = []
+                for kind in kinds:
+                    hits += [
+                        (d, cid)
+                        for cid, d in store.knn(
+                            ctx.conn, table, qvec, LIST_SIZE, kind, [ctx.branch, ""]
+                        )
+                    ]
+                found = [cid for _, cid in sorted(hits)[:LIST_SIZE]]
                 vec_nodes = _nodes(rank(ctx, [], found))
                 vec_ms.append((time.perf_counter() - started) * 1000)
                 _score(vec, q["relevant"], vec_nodes, ks)
@@ -233,7 +246,7 @@ def run_bench(
         finally:
             if not keep:
                 store.drop_table(ctx.conn, table)
-    bench = BenchResult(queries, skipped, tuple(ks), fts, results)
+    bench = BenchResult(queries, skipped, tuple(ks), fts, results, role=role)
     bench.report_path = write_report(ctx, bench)
     return bench
 
@@ -281,11 +294,12 @@ def write_report(ctx, bench: BenchResult) -> Path:
     from esworkflow.vault.files import vault_dir, write_atomic
 
     now = datetime.now(UTC)
-    path = vault_dir(ctx) / "_bench" / f"{now.strftime('%Y-%m-%d')}-embed.md"
+    path = vault_dir(ctx) / "_bench" / f"{now.strftime('%Y-%m-%d')}-embed-{bench.role}.md"
     lines = [
         "# Embedding benchmark",
         "",
-        f"Date: {now.strftime('%Y-%m-%dT%H:%M:%SZ')} · Branch: `{ctx.branch}` · "
+        f"Date: {now.strftime('%Y-%m-%dT%H:%M:%SZ')} · Role: {bench.role} · "
+        f"Branch: `{ctx.branch}` · "
         f"Queries: {len(bench.queries)} · Skipped lines: {len(bench.skipped)}",
         "",
         "## Configuration",

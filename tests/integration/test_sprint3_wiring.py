@@ -76,7 +76,7 @@ def test_status_shows_retrieval(brain, monkeypatch):
     out = CliRunner().invoke(cli, ["status"]).output
     assert "embeddings: off" in out and "enrichment off" in out
     data = json.loads(CliRunner().invoke(cli, ["status", "--json"]).output)
-    assert data["embed_model"] is None and data["enriched_notes"] == 0
+    assert data["embed_roles"] == {} and data["enriched_notes"] == 0
 
 
 @needs_vectors
@@ -85,8 +85,11 @@ def test_status_with_model(brain, embed_server, monkeypatch):
     pipeline.embed_pending(brain.ctx)
     monkeypatch.chdir(brain.repo)
     data = json.loads(CliRunner().invoke(cli, ["status", "--json"]).output)
-    assert data["embed_model"] == "fake" and data["embed_model_state"] == "ready"
-    assert data["vectors_available"] is True and data["chunks_embedded_share"] == 1.0
+    for role in ("code", "text"):
+        info = data["embed_roles"][role]
+        assert info["model"] == "fake" and info["state"] == "ready"
+        assert info["embedded_share"] == 1.0
+    assert data["vectors_available"] is True
 
 
 def test_check_warns_about_stale_notes(brain, monkeypatch):

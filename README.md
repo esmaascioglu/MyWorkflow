@@ -112,21 +112,35 @@ any machine, through the OpenAI-compatible `/v1/embeddings` route.
 pooling mode the model's publisher recommends. Then, in `.es/config.toml` (es init writes these
 sections commented out):
 
+EsWorkflow uses two roles: a **code** model for code chunks and code search, and a **text**
+model for notes, claims, episodes and mistakes (`active` sets one model for both):
+
 ```toml
 [embed]
-active = "local"
+code = "code-local"
+text = "text-local"
 
-[embed.models.local]
-base_url = "http://127.0.0.1:8080/v1"
-model = "<embedding model id on that server>"
+[embed.models.code-local]
+base_url = "http://127.0.0.1:8081/v1"   # e.g. llama-server with a code embedding model
+model = "<code model id on that server>"
+kind = "local"
+
+[embed.models.text-local]
+base_url = "http://127.0.0.1:8082/v1"   # a second llama-server with a text embedding model
+model = "<text model id on that server>"
 kind = "local"
 ```
+
+"OpenAI-compatible" only names the HTTP request format (`POST /v1/embeddings`); `llama-server`,
+vLLM and Ollama all speak it locally, with no account and no cost. The code model also embeds
+mistakes and claims, so they can be compared with code (similar past mistakes, outdated claims).
 
 ```text
 es embed run                      # embed everything now (later runs embed only what changed)
 es bench init                     # template eval set in .es/evals/retrieval.jsonl
-es bench embed --models local     # Recall@k, MRR, latency, throughput: fts, vec, hybrid
-es embed use <other model>        # switch; the old model serves until the new one is ready
+es bench embed --models a,b       # code search: Recall@k, MRR, latency, throughput
+es bench embed --models c,d --role text   # the same for notes, claims, episodes, mistakes
+es embed use <model> --role code  # switch a role; the old model serves until the new is ready
 es jobs list                      # background work (es init and es index queue embedding)
 ```
 
@@ -149,9 +163,10 @@ vectors are off for this reason; keyword search keeps working.
   checked the note.
 - `es enrich run [--max-nodes N]` asks a language model (by default the Claude CLI in print mode,
   with no tools) to describe important nodes as `[inferred]` claims. It sends their code to your
-  agent provider and costs tokens: on the default model one tiny call cost about $0.02, so add
-  `--model <cheaper model>` to `[enrich] command` for large runs. Answers are cached per code
-  version; a note you edited is never overwritten. `[enrich] enabled = true` queues it from
+  agent provider. With a Claude subscription login it counts against the subscription's usage
+  limits, not money; es removes `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the
+  command's environment so a pay-per-use key is never used (unless `[enrich] allow_api_key =
+  true`). Answers are cached per code version; a note you edited is never overwritten. `[enrich] enabled = true` queues it from
   `es init` and after reviews.
 
 ## Where data lives

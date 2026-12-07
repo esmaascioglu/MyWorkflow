@@ -50,27 +50,55 @@ def boost(
     return out
 
 
-def vector_list(ctx, query: str, kinds: list[str] | None) -> list[int]:
-    """Chunk ids ranked by vector distance; [] when vectors cannot be used."""
+def _model_kinds(ctx, kinds: list[str] | None) -> dict[str, list[str]]:
+    """{ready model key: kinds it answers} for this search: the code model answers code, the
+    text model notes, claims, episodes and mistakes (one model may answer both)."""
+    from esworkflow.embed import models
+
+    wanted = set(kinds or KINDS)
+    out: dict[str, list[str]] = {}
+    for role in models.ROLES:
+        model = models.ready(ctx, role)
+        if model is None:
+            continue
+        for kind in models.SEARCH_KINDS[role]:
+            if kind in wanted and kind not in out.setdefault(model.key, []):
+                out[model.key].append(kind)
+    return {key: found for key, found in out.items() if found}
+
+
+def vector_lists(ctx, query: str, kinds: list[str] | None) -> list[list[int]]:
+    """One list of chunk ids per model, ranked by vector distance. A model that cannot answer
+    (server down, no vectors) is left out; the others still count."""
     from esworkflow.embed import models, pipeline, store
     from esworkflow.embed.client import EmbedClient
 
-    model = models.ready(ctx)
-    if model is None:
+    plan = _model_kinds(ctx, kinds)
+    if not plan:
         return []
     store.enable(ctx.conn)
-    cfg = models.model_config(ctx, model.key)
-    client = EmbedClient(cfg, timeout=min(QUERY_TIMEOUT, ctx.config.embed_timeout), retry_waits=())
-    vector = client.embed([query])[0]
     branches = [*pipeline.branches(ctx), ""]
-    found: list[tuple[float, int]] = []
-    for kind in kinds or KINDS:
-        found += [
-            (d, cid)
-            for cid, d in store.knn(ctx.conn, model.table, vector, LIST_SIZE, kind, branches)
-        ]
-    found.sort()
-    return [cid for _, cid in found[:LIST_SIZE]]
+    lists = []
+    for key, model_kinds in plan.items():
+        model = models.get(ctx, key)
+        try:
+            cfg = models.model_config(ctx, key)
+            client = EmbedClient(
+                cfg, timeout=min(QUERY_TIMEOUT, ctx.config.embed_timeout), retry_waits=()
+            )
+            vector = client.embed([query])[0]
+        except Exception as exc:  # noqa: BLE001 - this model is skipped, keyword still works
+            log.info("vector search with %s unavailable: %s", key, exc)
+            continue
+        found: list[tuple[float, int]] = []
+        for kind in model_kinds:
+            found += [
+                (d, cid)
+                for cid, d in store.knn(ctx.conn, model.table, vector, LIST_SIZE, kind, branches)
+            ]
+        found.sort()
+        lists.append([cid for _, cid in found[:LIST_SIZE]])
+    return lists
 
 
 def _neighbours(ctx, node_ids: list[str]) -> dict[str, set[str]]:
@@ -96,13 +124,15 @@ class Ranked:
     row: object  # the best chunk row
 
 
-def rank(ctx, keyword: list[int], vectors: list[int]) -> list[Ranked]:
-    """Fuse two ranked chunk lists, map chunks to nodes (best chunk wins), apply the graph
-    boost. Used by `locate` and by the benchmark."""
-    chunk_scores = fuse([keyword, vectors], ctx.config.rrf_k)
+def rank(ctx, keyword: list[int], *vector_lists: list[int]) -> list[Ranked]:
+    """Fuse the keyword list with one vector list per model (reciprocal rank fusion), map
+    chunks to nodes (best chunk wins), apply the graph boost. Used by `locate` and the
+    benchmark."""
+    chunk_scores = fuse([keyword, *vector_lists], ctx.config.rrf_k)
     if not chunk_scores:
         return []
-    in_keyword, in_vector = set(keyword), set(vectors)
+    in_keyword = set(keyword)
+    in_vector = {cid for found in vector_lists for cid in found}
 
     ids = list(chunk_scores)
     rows = {}
@@ -150,17 +180,14 @@ def rank(ctx, keyword: list[int], vectors: list[int]) -> list[Ranked]:
 
 def locate(ctx, query: str, k: int = 8, kinds: list[str] | None = None) -> list[Hit]:
     keyword = search_chunks(ctx, query, LIST_SIZE, kinds)
-    vectors: list[int] = []
-    if (
-        ctx.config.embed_active
-        or ctx.conn.execute("SELECT 1 FROM embed_models WHERE status = 'ready' LIMIT 1").fetchone()
-    ):
+    vectors: list[list[int]] = []
+    if ctx.config.embed_roles:
         try:
-            vectors = vector_list(ctx, query, kinds)
+            vectors = vector_lists(ctx, query, kinds)
         except Exception as exc:  # noqa: BLE001 - any vector problem means keyword only
             log.info("vector search unavailable: %s", exc)
             vectors = []
-    ranked = rank(ctx, keyword, vectors)
+    ranked = rank(ctx, keyword, *vectors)
     hits: list[Hit] = []
     for item in ranked[:k]:
         row = item.row

@@ -78,19 +78,37 @@ def set_status(ctx, key: str, status: str) -> None:
         ctx.conn.execute("UPDATE embed_models SET status = ? WHERE model_key = ?", (status, key))
 
 
-def active(ctx) -> Model | None:
-    """The active model when it is registered (any status)."""
-    key = ctx.config.embed_active
+ROLES = ("code", "text")
+# Chunk kinds each role embeds. The code model also embeds mistakes and claims, so that natural
+# language can be compared with code in one vector space (similar mistakes, outdated claims).
+ROLE_KINDS = {
+    "code": ("code", "mistake", "claim"),
+    "text": ("note", "claim", "episode", "mistake"),
+}
+# Kinds each role answers in search.
+SEARCH_KINDS = {"code": ("code",), "text": ("note", "claim", "episode", "mistake")}
+
+
+def role_key(ctx, role: str) -> str:
+    return ctx.config.embed_code if role == "code" else ctx.config.embed_text
+
+
+def plan(ctx) -> dict[str, tuple[str, ...]]:
+    """{model key: chunk kinds to embed} for the configured roles (one model may serve both)."""
+    out: dict[str, set[str]] = {}
+    for role, key in ctx.config.embed_roles.items():
+        out.setdefault(key, set()).update(ROLE_KINDS[role])
+    return {key: tuple(sorted(kinds)) for key, kinds in out.items()}
+
+
+def active(ctx, role: str = "code") -> Model | None:
+    """The model configured for the role, when it is registered (any status)."""
+    key = role_key(ctx, role)
     return get(ctx, key) if key else None
 
 
-def ready(ctx) -> Model | None:
-    """The model `locate` may use: the active one when it is ready, else the newest ready one
-    (the old model keeps serving while a new one builds)."""
-    model = active(ctx)
-    if model is not None and model.status == "ready":
-        return model
-    row = ctx.conn.execute(
-        "SELECT model_key FROM embed_models WHERE status = 'ready' ORDER BY created_at DESC LIMIT 1"
-    ).fetchone()
-    return get(ctx, row[0]) if row else None
+def ready(ctx, role: str = "code") -> Model | None:
+    """The model of the role when it is ready. While `es embed use` builds a new model the
+    config still names the old one, so the old model keeps serving until the switch."""
+    model = active(ctx, role)
+    return model if model is not None and model.status == "ready" else None

@@ -192,7 +192,7 @@ def queue_background(ctx: Ctx) -> int | None:
     Returns the worker's pid when one was started."""
     from esworkflow import jobs
 
-    if ctx.config.embed_active:
+    if ctx.config.embed_roles:
         jobs.enqueue(ctx, "embed", "all")
         jobs.enqueue(ctx, "cards", "all")
     if ctx.config.enrich_enabled:

@@ -81,10 +81,12 @@ def test_embed_use_switches_model(brain, two_models):
     assert pipeline.embed_pending(brain.ctx).ready
     old_table = models.get(brain.ctx, "bad").table
     report = pipeline.use_model(brain.ctx, "good", inline=True)
-    assert report.ready and brain.ctx.config.embed_active == "good"
-    assert 'active = "good"' in (brain.repo / ".es/config.toml").read_text()
+    assert report.ready
+    assert brain.ctx.config.embed_code == "good" and brain.ctx.config.embed_text == "good"
+    text = (brain.repo / ".es/config.toml").read_text()
+    assert 'code = "good"' in text and 'text = "good"' in text
     assert not store.table_exists(brain.db, old_table)
-    assert models.ready(brain.ctx).key == "good"
+    assert models.ready(brain.ctx, "code").key == "good"
     assert models.get(brain.ctx, "bad") is None
 
 

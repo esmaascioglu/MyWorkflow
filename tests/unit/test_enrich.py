@@ -122,3 +122,13 @@ def test_parse_answer_shapes():
     assert prompt.parse_answer("```json\n" + json.dumps(body) + "\n```")["side_effects"] == "none"
     with pytest.raises(prompt.EnrichError):
         prompt.parse_answer(json.dumps({"is_error": True, "result": "rate limited"}))
+
+
+def test_api_keys_never_reach_the_command(brain, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "tok")
+    env = job.child_env(brain.ctx)
+    assert "ANTHROPIC_API_KEY" not in env and "ANTHROPIC_AUTH_TOKEN" not in env
+    assert env.get("PATH")
+    brain.ctx.config.raw["enrich"] = {"allow_api_key": True}
+    assert job.child_env(brain.ctx)["ANTHROPIC_API_KEY"] == "sk-test-not-real"

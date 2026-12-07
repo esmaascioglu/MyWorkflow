@@ -154,12 +154,21 @@ def _handlers() -> dict[str, Callable]:
     def embed(ctx, target: str) -> None:
         from esworkflow.embed.pipeline import embed_pending, finish_switch
 
-        key = target[len("use:") :] if target.startswith("use:") else None
-        report = embed_pending(ctx, model_key=key)
+        if target.startswith("use:"):  # use:<role>:<model key>
+            from esworkflow.embed.models import ROLE_KINDS
+            from esworkflow.embed.pipeline import role_names
+
+            role, key = target[len("use:") :].split(":", 1)
+            kinds = tuple(sorted({k for r in role_names(role) for k in ROLE_KINDS[r]}))
+            report = embed_pending(ctx, model_key=key, kinds=kinds)
+            if report.error:
+                raise RuntimeError(report.error)
+            if report.ready:
+                finish_switch(ctx, key, role)
+            return
+        report = embed_pending(ctx)
         if report.error:
             raise RuntimeError(report.error)
-        if key and report.ready:
-            finish_switch(ctx, key)
 
     def enrich(ctx, target: str) -> None:
         from esworkflow.enrich.job import run_enrich_job

@@ -90,7 +90,9 @@ def allowed(cfg: dict, row) -> bool:
     return any(path.startswith(a) for a in allow if a != "memory")
 
 
-def pending_rows(ctx, key: str, chunk_ids: list[int] | None = None) -> list:
+def pending_rows(
+    ctx, key: str, chunk_ids: list[int] | None = None, kinds: tuple[str, ...] | None = None
+) -> list:
     names = branches(ctx)
     marks = ",".join("?" * len(names))
     sql = (
@@ -100,6 +102,9 @@ def pending_rows(ctx, key: str, chunk_ids: list[int] | None = None) -> list:
         f"AND (cv.chunk_id IS NULL OR cv.content_hash != c.content_hash)"
     )
     params: list = [key, *names]
+    if kinds:
+        sql += f" AND c.kind IN ({','.join('?' * len(kinds))})"
+        params += list(kinds)
     if chunk_ids is not None:
         if not chunk_ids:
             return []
@@ -160,18 +165,73 @@ def embed_pending(
     time_budget_s: float | None = None,
     chunk_ids: list[int] | None = None,
     model_key: str | None = None,
+    kinds: tuple[str, ...] | None = None,
     client=None,
     progress=None,
 ) -> EmbedReport:
-    """Embed missing or outdated chunks for the active model (or `model_key`). Never raises for
-    server or vector problems: they end up in the report."""
+    """Embed missing or outdated chunks: for every configured model (the code model and the text
+    model, each with its kinds), or for `model_key` only. Never raises for server or vector
+    problems: they end up in the report."""
+    if model_key is not None:
+        return _embed_model(
+            ctx,
+            model_key,
+            kinds,
+            limit=limit,
+            time_budget_s=time_budget_s,
+            chunk_ids=chunk_ids,
+            client=client,
+            progress=progress,
+        )
+    work = models.plan(ctx)
+    if not work:
+        report = EmbedReport()
+        report.skipped = "no embedding model ([embed] code, text and active are empty)"
+        return report
+    reports = [
+        _embed_model(
+            ctx,
+            key,
+            key_kinds,
+            limit=limit,
+            time_budget_s=time_budget_s,
+            chunk_ids=chunk_ids,
+            client=client,
+            progress=progress,
+        )
+        for key, key_kinds in work.items()
+    ]
+    return merge(reports)
+
+
+def merge(reports: list[EmbedReport]) -> EmbedReport:
+    if len(reports) == 1:
+        return reports[0]
+    out = EmbedReport(model="+".join(r.model or "?" for r in reports))
+    for r in reports:
+        for name in ("seen", "cache_hits", "embedded", "failed", "removed", "pending"):
+            setattr(out, name, getattr(out, name) + getattr(r, name))
+        out.seconds += r.seconds
+    out.error = "; ".join(r.error for r in reports if r.error) or None
+    out.skipped = "; ".join(r.skipped for r in reports if r.skipped) or None
+    out.ready = all(r.ready for r in reports)
+    return out
+
+
+def _embed_model(
+    ctx,
+    key: str,
+    kinds: tuple[str, ...] | None,
+    *,
+    limit: int | None,
+    time_budget_s: float | None,
+    chunk_ids: list[int] | None,
+    client,
+    progress,
+) -> EmbedReport:
     from esworkflow.embed.client import EmbedError
 
-    key = model_key or ctx.config.embed_active
-    report = EmbedReport(model=key or None)
-    if not key:
-        report.skipped = "no active embedding model ([embed] active is empty)"
-        return report
+    report = EmbedReport(model=key)
     started = time.perf_counter()
     try:
         store.enable(ctx.conn)
@@ -190,7 +250,7 @@ def embed_pending(
         return report
 
     report.removed = remove_orphans(ctx, model)
-    rows = [r for r in pending_rows(ctx, key, chunk_ids) if allowed(cfg, r)]
+    rows = [r for r in pending_rows(ctx, key, chunk_ids, kinds) if allowed(cfg, r)]
     report.seen = len(rows)
     if limit is not None:
         rows = rows[:limit]
@@ -230,7 +290,7 @@ def embed_pending(
         if progress is not None:
             progress(report.cache_hits + report.embedded, len(rows))
 
-    report.pending = len(pending_rows(ctx, key, chunk_ids))
+    report.pending = len(pending_rows(ctx, key, chunk_ids, kinds))
     if chunk_ids is None and report.pending == 0 and report.error is None:
         if model.status != "ready":
             models.set_status(ctx, key, "ready")
@@ -239,34 +299,48 @@ def embed_pending(
     return report
 
 
-def use_model(ctx, key: str, *, inline: bool = False, progress=None) -> EmbedReport | None:
-    """Switch to model `key`: probe, create its table (status `building`), embed everything,
-    mark it ready, set `[embed] active`, drop the old model's table. `locate` keeps using the
-    old model until the new one is ready. Without `inline`, the work goes to a background job."""
+def role_names(role: str) -> tuple[str, ...]:
+    if role not in ("code", "text", "both"):
+        raise models.ModelError("role must be code, text or both")
+    return ("code", "text") if role == "both" else (role,)
+
+
+def use_model(
+    ctx, key: str, role: str = "both", *, inline: bool = False, progress=None
+) -> EmbedReport | None:
+    """Switch the role(s) to model `key`: probe, create its table (status `building`), embed
+    the role's chunk kinds, mark it ready, set `[embed] code` and/or `text`, drop tables no role
+    uses any more. `locate` keeps using the old model until the new one is ready. Without
+    `inline`, the work goes to a background job."""
     from esworkflow import jobs
 
+    roles = role_names(role)
     store.enable(ctx.conn)
     client = models.client_for(ctx, key)
     models.register(ctx, key, client.probe())
     if not inline:
-        jobs.enqueue(ctx, "embed", f"use:{key}")
+        jobs.enqueue(ctx, "embed", f"use:{role}:{key}")
         jobs.start_background(ctx)
         return None
-    report = embed_pending(ctx, model_key=key, client=client, progress=progress)
+    kinds = tuple(sorted({k for r in roles for k in models.ROLE_KINDS[r]}))
+    report = embed_pending(ctx, model_key=key, kinds=kinds, client=client, progress=progress)
     if report.ready:
-        finish_switch(ctx, key)
+        finish_switch(ctx, key, role)
     return report
 
 
-def finish_switch(ctx, key: str) -> None:
+def finish_switch(ctx, key: str, role: str = "both") -> None:
     from esworkflow import config as config_mod
 
+    models.set_status(ctx, key, "ready")
     path = ctx.brain / config_mod.CONFIG_NAME
-    config_mod.set_value(path, "embed", "active", key)
+    for name in role_names(role):
+        config_mod.set_value(path, "embed", name, key)
     ctx.config = config_mod.load_file(path)
-    for row in ctx.conn.execute(
-        "SELECT model_key, table_name FROM embed_models WHERE model_key != ?", (key,)
-    ).fetchall():
+    in_use = set(ctx.config.embed_roles.values())
+    for row in ctx.conn.execute("SELECT model_key, table_name FROM embed_models").fetchall():
+        if row["model_key"] in in_use:
+            continue
         store.drop_table(ctx.conn, row["table_name"])
         with db.transaction(ctx.conn):
             ctx.conn.execute("DELETE FROM chunk_vectors WHERE model_key = ?", (row["model_key"],))

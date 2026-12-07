@@ -103,7 +103,7 @@ def possibly_outdated(ctx) -> list[tuple[str, str, float]]:
         from esworkflow.embed import models, store
         from esworkflow.embed.client import cosine_from_distance  # noqa: F401
 
-        model = models.ready(ctx)
+        model = models.ready(ctx, "code")  # claims are compared with code
         if model is None:
             return []
         store.enable(ctx.conn)

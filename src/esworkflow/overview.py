@@ -106,25 +106,32 @@ def memory_status(ctx, since: str) -> dict:
 def retrieval_status(ctx) -> dict:
     """Sprint 3: embeddings, notes by status and enrichment. Loads no extension unless a
     model is configured."""
+    from esworkflow.embed.models import ROLE_KINDS
+
     conn = ctx.conn
-    active = ctx.config.embed_active
-    model = (
-        conn.execute(
-            "SELECT model_key, dim, status FROM embed_models WHERE model_key = ?", (active,)
+    roles = {}
+    for role, key in ctx.config.embed_roles.items():
+        model = conn.execute(
+            "SELECT dim, status FROM embed_models WHERE model_key = ?", (key,)
         ).fetchone()
-        if active
-        else None
-    )
-    chunks = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
-    embedded = (
-        conn.execute(
-            "SELECT count(*) FROM chunk_vectors WHERE model_key = ?", (active,)
+        kinds = ROLE_KINDS[role]
+        marks = ",".join("?" * len(kinds))
+        total = conn.execute(
+            f"SELECT count(*) FROM chunks WHERE kind IN ({marks})", kinds
         ).fetchone()[0]
-        if active
-        else 0
-    )
+        done = conn.execute(
+            f"SELECT count(*) FROM chunk_vectors cv JOIN chunks c ON c.id = cv.chunk_id "
+            f"WHERE cv.model_key = ? AND c.kind IN ({marks})",
+            (key, *kinds),
+        ).fetchone()[0]
+        roles[role] = {
+            "model": key,
+            "state": model["status"] if model else "not built",
+            "dim": model["dim"] if model else None,
+            "embedded_share": round(done / total, 3) if total else None,
+        }
     vectors, reason = (None, None)
-    if active or conn.execute("SELECT 1 FROM embed_models LIMIT 1").fetchone():
+    if roles or conn.execute("SELECT 1 FROM embed_models LIMIT 1").fetchone():
         from esworkflow.embed import store
 
         vectors, reason = store.available()
@@ -144,12 +151,9 @@ def retrieval_status(ctx) -> dict:
         "SELECT count(*) FROM docs WHERE generated_by = 'es-enrich'"
     ).fetchone()[0]
     return {
-        "embed_model": active or None,
-        "embed_model_state": model["status"] if model else ("not built" if active else None),
-        "embed_dim": model["dim"] if model else None,
+        "embed_roles": roles,
         "vectors_available": vectors,
         "vectors_reason": None if vectors else reason,
-        "chunks_embedded_share": round(embedded / chunks, 3) if active and chunks else None,
         "notes_by_status": notes,
         "enriched_notes": enriched,
         "enriched_share": round(enriched / internal, 3) if internal else 0.0,
