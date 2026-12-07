@@ -191,6 +191,9 @@ def run_bench(
     if role not in SEARCH_KINDS:
         raise ValueError("role must be code or text")
     kinds = SEARCH_KINDS[role]
+    from esworkflow.embed.chunks import ensure_current
+
+    ensure_current(ctx)  # benchmark the chunks the index would build now
     store.enable(ctx.conn)
     set_path = set_path or evals_path(ctx)
     queries, skipped = load_set(ctx, set_path)
@@ -295,7 +298,8 @@ def table_lines(bench: BenchResult) -> list[str]:
         size = f"~{m.index_bytes / 1024:.0f} KiB (est.)"
         cost = f"{m.cost_per_1k_chunks:.4f}" if m.cost_per_1k_chunks is not None else "-"
         for name in ("vec", "hybrid"):
-            row(m.key, name, m.modes[name], [f"{m.throughput:.1f}", size, cost])
+            speed = f"{m.throughput:.1f}" if m.embedded else "cached"  # nothing was timed
+            row(m.key, name, m.modes[name], [speed, size, cost])
     return lines
 
 

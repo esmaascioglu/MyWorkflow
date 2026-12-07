@@ -3,6 +3,11 @@
 One text builder per kind, used both by `rebuild_chunks` and by the memory writers, so a chunk's
 text (and so its hash, its keyword entry and its vector) is the same whichever path wrote it.
 A chunk row is replaced only when its hash changes. Standard library only.
+
+`CHUNK_FORMAT` names the shape of the texts these builders produce. `rebuild_chunks` records it
+per branch in `meta` (`chunk_format:<branch>`); `ensure_current` rebuilds the chunks of a brain
+written by older builders, so nothing embeds text that the next `es index` would replace. Bump it
+whenever a builder's output changes.
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ from dataclasses import dataclass, field
 from esworkflow import db
 from esworkflow.tokens import tokens
 
+CHUNK_FORMAT = "2"  # 1: sprint 1 keyword chunks; 2: sprint 3 builders below
 SPLIT_ABOVE = 800
 PART_SIZE = 600
 OVERLAP = 80
@@ -236,4 +242,22 @@ def rebuild_chunks(ctx) -> ChunkReport:
         for chunk_id, _ in existing.values():
             conn.execute("DELETE FROM chunks WHERE id = ?", (chunk_id,))
             report.deleted += 1
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (_format_key(ctx), CHUNK_FORMAT),
+        )
     return report
+
+
+def _format_key(ctx) -> str:
+    return f"chunk_format:{ctx.branch}"
+
+
+def ensure_current(ctx) -> ChunkReport | None:
+    """Rebuild the chunks when they were written by older builders (or never recorded their
+    format). Returns the rebuild report, or None when they are current."""
+    row = ctx.conn.execute("SELECT value FROM meta WHERE key = ?", (_format_key(ctx),)).fetchone()
+    if row is not None and row[0] == CHUNK_FORMAT:
+        return None
+    return rebuild_chunks(ctx)

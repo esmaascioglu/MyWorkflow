@@ -58,6 +58,8 @@ def test_bench_two_models(brain, two_models):
     again = bench.run_bench(brain.ctx, ["good"])
     assert again.models[0].embedded == 0 and again.models[0].cache_hits == good.chunks
     assert two_models[0].requests - requests == 1 + len(EVALS)  # probe + one call per query
+    table = "\n".join(bench.table_lines(again))
+    assert "| good | vec |" in table and "| cached |" in table  # no 0.0 chunks/s
 
 
 def test_bench_cli_and_init(brain, two_models, monkeypatch):

@@ -108,3 +108,31 @@ def test_changing_the_prefix_does_not_reuse_old_vectors(brain, embed_server):
     report = pipeline.embed_pending(brain.ctx)
     assert report.cache_hits == 0 and report.embedded > 0
     assert all(t.startswith("text: ") for t in embed_server.inputs[-report.embedded :])
+
+
+def test_old_chunk_format_is_rebuilt_before_embedding(brain, embed_server):
+    """An upgraded brain holds chunks from older builders until `es index` runs: they are
+    rebuilt first, so no vector is spent on text the next index would replace."""
+    use_fake_model(brain, embed_server)
+    brain.db.execute(
+        "UPDATE chunks SET text = 'old format ' || text, content_hash = 'sha1:old' || id "
+        "WHERE kind = 'code'"
+    )
+    brain.db.execute("DELETE FROM meta WHERE key LIKE 'chunk_format:%'")
+    report = pipeline.embed_pending(brain.ctx)
+    assert report.error is None and report.embedded > 0
+    assert not any(t.startswith("old format") for t in embed_server.inputs)
+    texts = [r[0] for r in brain.db.execute("SELECT text FROM chunks WHERE kind = 'code'")]
+    assert texts and all(t.startswith("# ") for t in texts)
+    key = f"chunk_format:{brain.ctx.branch}"
+    assert brain.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()[0] == "2"
+
+
+def test_current_chunk_format_is_not_rebuilt(brain, embed_server, monkeypatch):
+    from esworkflow.embed import chunks
+
+    use_fake_model(brain, embed_server)
+    pipeline.embed_pending(brain.ctx)  # es init recorded the format
+    monkeypatch.setattr(chunks, "rebuild_chunks", lambda ctx: pytest.fail("rebuilt again"))
+    assert chunks.ensure_current(brain.ctx) is None
+    pipeline.embed_pending(brain.ctx)

@@ -172,6 +172,10 @@ def embed_pending(
     """Embed missing or outdated chunks: for every configured model (the code model and the text
     model, each with its kinds), or for `model_key` only. Never raises for server or vector
     problems: they end up in the report."""
+    if chunk_ids is None:
+        from esworkflow.embed.chunks import ensure_current
+
+        ensure_current(ctx)  # an upgraded brain: never embed text the next index replaces
     if model_key is not None:
         return _embed_model(
             ctx,
