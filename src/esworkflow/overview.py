@@ -99,6 +99,61 @@ def memory_status(ctx, since: str) -> dict:
             r["state"]: r["c"]
             for r in conn.execute("SELECT state, count(*) AS c FROM jobs GROUP BY state")
         },
+        **retrieval_status(ctx),
+    }
+
+
+def retrieval_status(ctx) -> dict:
+    """Sprint 3: embeddings, notes by status and enrichment. Loads no extension unless a
+    model is configured."""
+    conn = ctx.conn
+    active = ctx.config.embed_active
+    model = (
+        conn.execute(
+            "SELECT model_key, dim, status FROM embed_models WHERE model_key = ?", (active,)
+        ).fetchone()
+        if active
+        else None
+    )
+    chunks = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+    embedded = (
+        conn.execute(
+            "SELECT count(*) FROM chunk_vectors WHERE model_key = ?", (active,)
+        ).fetchone()[0]
+        if active
+        else 0
+    )
+    vectors, reason = (None, None)
+    if active or conn.execute("SELECT 1 FROM embed_models LIMIT 1").fetchone():
+        from esworkflow.embed import store
+
+        vectors, reason = store.available()
+    notes = {
+        r["status"]: r["c"]
+        for r in conn.execute(
+            "SELECT status, count(*) AS c FROM docs WHERE coalesce(generated_by, '') "
+            "!= 'es-skeleton' GROUP BY status"
+        )
+    }
+    internal = conn.execute(
+        "SELECT count(*) FROM node_versions nv JOIN nodes n ON n.id = nv.node_id WHERE "
+        "nv.branch = ? AND nv.valid_to IS NULL AND n.kind IN ('function', 'method', 'class')",
+        (ctx.branch,),
+    ).fetchone()[0]
+    enriched = conn.execute(
+        "SELECT count(*) FROM docs WHERE generated_by = 'es-enrich'"
+    ).fetchone()[0]
+    return {
+        "embed_model": active or None,
+        "embed_model_state": model["status"] if model else ("not built" if active else None),
+        "embed_dim": model["dim"] if model else None,
+        "vectors_available": vectors,
+        "vectors_reason": None if vectors else reason,
+        "chunks_embedded_share": round(embedded / chunks, 3) if active and chunks else None,
+        "notes_by_status": notes,
+        "enriched_notes": enriched,
+        "enriched_share": round(enriched / internal, 3) if internal else 0.0,
+        "enrich_enabled": ctx.config.enrich_enabled,
     }
 
 

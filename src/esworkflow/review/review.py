@@ -372,7 +372,53 @@ def review_submit(ctx, session, items, tests_run, skipped, mistakes_in) -> dict:
     ] + [str(s) for s in skipped]
     if session_id:
         episodes.write_episode(ctx, session_id)
+    after_review(ctx, sid)
     return {"review_id": review_id, "mistakes_logged": logged, "open_questions": open_questions}
+
+
+EMBED_BUDGET_S = 20
+
+
+def after_review(ctx, session_id: str) -> None:
+    """Embed the session's changed code (20 s budget, the rest is queued), mark stale notes,
+    queue enrichment for changed nodes without an enriched note, start the background worker.
+    Never raises: a review must not fail because of an optional feature."""
+    from esworkflow import jobs
+    from esworkflow.vault.stale import detect_stale
+
+    changed = list(session_changes(ctx, session_id))
+    try:
+        detect_stale(ctx, changed or None)
+    except Exception:  # noqa: BLE001
+        pass
+    if ctx.config.embed_active and changed:
+        try:
+            from esworkflow.embed.pipeline import embed_pending
+
+            marks = ",".join("?" * len(changed))
+            ids = [
+                r[0]
+                for r in ctx.conn.execute(
+                    f"SELECT id FROM chunks WHERE kind = 'code' AND branch = ? "
+                    f"AND ref_id IN ({marks})",
+                    (ctx.branch, *changed),
+                )
+            ]
+            embed_pending(ctx, chunk_ids=ids, time_budget_s=EMBED_BUDGET_S)
+        except Exception:  # noqa: BLE001
+            pass
+        jobs.enqueue(ctx, "embed", "all")
+        jobs.enqueue(ctx, "cards", "all")
+    if ctx.config.enrich_enabled:
+        for node_id in changed:
+            enriched = ctx.conn.execute(
+                "SELECT 1 FROM docs d, json_each(d.node_ids) j WHERE j.value = ? "
+                "AND d.generated_by = 'es-enrich'",
+                (node_id,),
+            ).fetchone()
+            if enriched is None and query.node(ctx, node_id) is not None:
+                jobs.enqueue(ctx, "enrich", node_id)
+    jobs.start_background(ctx)
 
 
 def review_covers_changes(ctx, session_id: str) -> bool:

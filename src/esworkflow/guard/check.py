@@ -140,6 +140,7 @@ def run_check(
 
     syntax_item = CheckItem("syntax", WARN if broken else OK, broken)
     items.append(syntax_item)
+    items.append(_stale_item(ctx, changed))
     items.append(fresh)
     report = CheckReport(items=items, files=files, changed_nodes=changed, strict=strict)
     if staged and report.failed:
@@ -237,3 +238,22 @@ def install_pre_commit(cwd: Path, executable: str | None = None) -> HookInstall:
     hook.write_text(f"#!/bin/sh\n{HOOK_MARKER}\n{line}\n", encoding="utf-8")
     os.chmod(hook, 0o755)
     return HookInstall(True, hook, f"installed {hook}", line)
+
+
+def _stale_item(ctx, changed: list[str]) -> CheckItem:
+    """A warning for stale notes whose nodes are in the changed set."""
+    from esworkflow.vault.stale import detect_stale, stale_notes
+
+    item = CheckItem("stale notes", OK)
+    if not changed:
+        return item
+    detect_stale(ctx, changed)
+    wanted = set(changed)
+    for note in stale_notes(ctx):
+        hit = sorted(wanted & set(note.changed + note.missing))
+        if hit:
+            item.status = WARN
+            item.details.append(
+                f"{note.path}: {', '.join(hit)} changed (es mem verify after updating the note)"
+            )
+    return item

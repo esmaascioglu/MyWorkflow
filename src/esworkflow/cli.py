@@ -196,16 +196,40 @@ def status(as_json: bool) -> None:
     )
     job_counts = ", ".join(f"{k} {v}" for k, v in sorted(data["jobs"].items())) or "none"
     click.echo(f"jobs: {job_counts}")
+    if data["embed_model"]:
+        share = data["chunks_embedded_share"]
+        click.echo(
+            f"embeddings: model {data['embed_model']} ({data['embed_model_state']}"
+            + (f", dim {data['embed_dim']}" if data["embed_dim"] else "")
+            + f"), {0 if share is None else share:.0%} of chunks embedded"
+        )
+    else:
+        click.echo("embeddings: off (keyword search only; set [embed] active to switch on)")
+    if data["vectors_available"] is False:
+        click.echo(f"vectors: {data['vectors_reason']}")
+    by_status = ", ".join(f"{k} {v}" for k, v in sorted(data["notes_by_status"].items()))
+    click.echo(
+        f"notes written by people or enrichment: {by_status or 'none'}; enriched "
+        f"{data['enriched_notes']} ({data['enriched_share']:.0%} of internal nodes, "
+        f"enrichment {'on' if data['enrich_enabled'] else 'off'})"
+    )
 
 
 @cli.command()
 @click.option("--rebuild", is_flag=True, help="Clear the parse cache and index everything.")
-def index(rebuild: bool) -> None:
+@click.option(
+    "--drop-caches",
+    is_flag=True,
+    help="With --rebuild: also clear the embedding and enrichment caches.",
+)
+def index(rebuild: bool, drop_caches: bool) -> None:
     """Catch up with the working tree, then refresh notes and chunks."""
     from esworkflow.brain import refresh
 
+    if drop_caches and not rebuild:
+        fail("--drop-caches needs --rebuild")
     ctx = open_brain()
-    report, vault_report, chunk_report, _ = refresh(ctx, rebuild=rebuild)
+    report, vault_report, chunk_report, _ = refresh(ctx, rebuild=rebuild, drop_caches=drop_caches)
     ctx.close()
     print_index_report(report)
     click.echo(

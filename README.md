@@ -8,11 +8,12 @@ about the code before it edits.
 Everything stays on your machine, in one folder that git ignores. EsWorkflow never changes a file
 that git tracks, and it never imports or runs the code it indexes: it parses files as text.
 
-Status: sprint 2. Sprint 1 built the graph, the skeleton vault, keyword search, flags, path rules,
-the Claude Code edit gates and `es check`. Sprint 2 adds the `brain` MCP server (eleven tools),
-node cards with memories and past mistakes, shared memory (notes, mistakes, lessons, handoff,
-episodes), the end-of-session review forced by a stop hook, four skills, and the Codex adapter
-with `es approve`. Embeddings and vault sync come in sprint 3; see `docs/sprints/`.
+Status: sprint 3. Sprint 1 built the graph, the skeleton vault, keyword search, flags, path rules,
+the Claude Code edit gates and `es check`. Sprint 2 added the `brain` MCP server (eleven tools),
+node cards with memories and past mistakes, shared memory, the end-of-session review, four skills
+and the Codex adapter. Sprint 3 adds optional embeddings with hybrid search, a benchmark to choose
+a model, vault sync for notes you write in Obsidian, stale notes, similar mistakes by vector,
+enrichment, and background jobs. See `docs/sprints/`.
 
 ## Install
 
@@ -60,7 +61,12 @@ Other commands:
 | `es mistake add --kind K --what TEXT [--node ID] [--detected-by user\|reviewer\|ci]`, `es mistake list` | Log a mistake a person or CI found |
 | `es lesson list`, `es lesson accept ID`, `es lesson reject ID` | Repeated mistakes; accepting one creates a review rule |
 | `es rule add --kind review --node ID --text TEXT` | An invariant for cards and the session review |
-| `es mem search TEXT` | Keyword search over notes, episodes, mistakes and vault notes |
+| `es mem search TEXT` | Hybrid search over notes, claims, episodes and mistakes |
+| `es mem sync`, `es mem stale`, `es mem verify NOTE` | Vault sync and stale notes |
+| `es embed run`, `es embed use MODEL` | Embeddings (optional) |
+| `es bench init`, `es bench embed --models A,B` | Choose an embedding model on your own code |
+| `es enrich run`, `es enrich status` | Inferred notes by a language model (off by default) |
+| `es jobs run`, `es jobs list`, `es jobs stop` | Background jobs |
 
 `es cc` runs `claude --settings .es/adapters/claude/settings.json --mcp-config
 .es/adapters/claude/mcp.json --append-system-prompt-file .es/adapters/instructions.md`. Nothing is
@@ -88,6 +94,65 @@ Known limit: the MCP server does not receive a session id from the client, so it
 open session of that client in the worktree. Two sessions of the same client in the same worktree
 at the same time cannot be told apart; run parallel sessions in separate worktrees
 (`git worktree add`).
+
+## Embeddings and hybrid search (optional)
+
+Everything works without embeddings: `locate` and `es mem search` then use keyword search.
+EsWorkflow never loads a model itself; it talks HTTP to an embedding server that you start, on
+any machine, through the OpenAI-compatible `/v1/embeddings` route.
+
+| Server | Where it runs | Start (check the server's own help for current flags) |
+|---|---|---|
+| llama.cpp `llama-server` | macOS, Linux, Windows; CPU or GPU | `llama-server -m <model>.gguf --embeddings --pooling <mode> --port 8080` |
+| vLLM | Linux with an NVIDIA GPU; Apple Silicon only through the vllm-metal backend (embedding support experimental) | `vllm serve <model> --runner pooling` |
+| Ollama and other OpenAI-compatible servers | varies | base URL ending in `/v1` |
+| A hosted provider | anywhere | needs an API key; sends chunk text off the machine |
+
+`llama-server` is the reference setup because it behaves the same on every machine; use the
+pooling mode the model's publisher recommends. Then, in `.es/config.toml` (es init writes these
+sections commented out):
+
+```toml
+[embed]
+active = "local"
+
+[embed.models.local]
+base_url = "http://127.0.0.1:8080/v1"
+model = "<embedding model id on that server>"
+kind = "local"
+```
+
+```text
+es embed run                      # embed everything now (later runs embed only what changed)
+es bench init                     # template eval set in .es/evals/retrieval.jsonl
+es bench embed --models local     # Recall@k, MRR, latency, throughput: fts, vec, hybrid
+es embed use <other model>        # switch; the old model serves until the new one is ready
+es jobs list                      # background work (es init and es index queue embedding)
+```
+
+A hosted model (`kind = "hosted"`) takes `api_key_env` (the name of the variable that holds the
+key, never the key) and `allow_paths`: only chunks under those paths are sent. Session notes,
+mistakes and episodes have no path; they are sent only when `allow_paths` contains `"memory"`.
+
+Vectors need a Python that can load SQLite extensions (`sqlite-vec`). The python.org macOS
+installers cannot; a Python from `uv python install` or Homebrew can. `es status` says when
+vectors are off for this reason; keyword search keeps working.
+
+## Notes you write, stale notes, enrichment
+
+- Write notes in `.es/vault` with YAML frontmatter (`anchors.node_ids`, `summary`,
+  `contract.invariants`, `relations`, `quality.gaps`, `flags`, ...) and claim lines such as
+  `- Floors come from config [verified] ^c-001`. `es mem sync` (also run by `es index`, the review
+  and, in the background, at session start) brings them into the cards and the review.
+- A note with `anchors.node_hashes` becomes stale when that code changes; cards mark its lines
+  `(stale)`. `es mem stale` lists them; `es mem verify <note>` stores the current hashes after you
+  checked the note.
+- `es enrich run [--max-nodes N]` asks a language model (by default the Claude CLI in print mode,
+  with no tools) to describe important nodes as `[inferred]` claims. It sends their code to your
+  agent provider and costs tokens: on the default model one tiny call cost about $0.02, so add
+  `--model <cheaper model>` to `[enrich] command` for large runs. Answers are cached per code
+  version; a note you edited is never overwritten. `[enrich] enabled = true` queues it from
+  `es init` and after reviews.
 
 ## Where data lives
 

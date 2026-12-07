@@ -138,7 +138,34 @@ def graph_json_path(ctx: Ctx) -> Path:
     return ctx.brain / "vault" / "_graph" / "graph.json"
 
 
-def refresh(ctx: Ctx, *, rebuild: bool = False):
+def clear_for_rebuild(ctx: Ctx, *, drop_caches: bool = False) -> None:
+    """`es index --rebuild`: clear the parse cache, the card cache and the vectors (rebuilt
+    from `embed_cache` without model calls). `drop_caches` also clears the embedding and
+    enrichment caches."""
+    with db.transaction(ctx.conn):
+        ctx.conn.execute("DELETE FROM files WHERE branch = ?", (ctx.branch,))
+        ctx.conn.execute("DELETE FROM card_cache")
+        ctx.conn.execute("DELETE FROM chunk_vectors")
+        if drop_caches:
+            ctx.conn.execute("DELETE FROM embed_cache")
+            ctx.conn.execute("DELETE FROM enrich_cache")
+    rows = ctx.conn.execute("SELECT model_key, dim, table_name FROM embed_models").fetchall()
+    if not rows:
+        return
+    try:
+        from esworkflow.embed import store
+
+        store.enable(ctx.conn)
+    except Exception:  # noqa: BLE001 - without vectors there is nothing to clear
+        return
+    for row in rows:
+        store.drop_table(ctx.conn, row["table_name"])
+        store.ensure_table(ctx.conn, row["model_key"], row["dim"])
+    with db.transaction(ctx.conn):
+        ctx.conn.execute("UPDATE embed_models SET status = 'building'")
+
+
+def refresh(ctx: Ctx, *, rebuild: bool = False, drop_caches: bool = False):
     """Library function behind `es index`: catch up with git, then refresh notes and chunks."""
     from esworkflow.graph.export import export_graph
     from esworkflow.graph.index import full_index, sync_with_git
@@ -148,8 +175,7 @@ def refresh(ctx: Ctx, *, rebuild: bool = False):
 
     sync_vault(ctx)
     if rebuild:
-        with db.transaction(ctx.conn):
-            ctx.conn.execute("DELETE FROM files WHERE branch = ?", (ctx.branch,))
+        clear_for_rebuild(ctx, drop_caches=drop_caches)
         report = full_index(ctx)
     else:
         report = sync_with_git(ctx)
