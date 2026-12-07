@@ -135,3 +135,15 @@ def test_lesson_matching_by_vector(brain, embed_server):
         session=None,
     )
     assert plain.lesson_id not in (first.lesson_id,)  # without vectors: no shared node, no join
+
+
+def test_hosted_text_model_never_gets_memory_text_unless_allowed(brain, embed_server):
+    from esworkflow.embed import similar
+
+    use_fake_model(brain, embed_server, kind="hosted", allow_paths=["apps/"])
+    pipeline.embed_pending(brain.ctx)
+    requests = embed_server.requests
+    assert similar.text_vector(brain.ctx, "forgot to update the offer route") is None
+    assert embed_server.requests == requests
+    use_fake_model(brain, embed_server, kind="hosted", allow_paths=["apps/", "memory"])
+    assert similar.text_vector(brain.ctx, "forgot to update the offer route") is not None

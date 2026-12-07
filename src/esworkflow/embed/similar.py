@@ -70,9 +70,13 @@ def text_vector(ctx, text: str, role: str = "text") -> list[float] | None:
         return None
     try:
         from esworkflow.embed.client import EmbedClient
+        from esworkflow.embed.pipeline import allowed
 
+        cfg = models.model_config(ctx, model.key)
+        if not allowed(cfg, {"kind": "mistake", "path": None}):  # hosted without "memory"
+            return None
         client = EmbedClient(
-            models.model_config(ctx, model.key),
+            cfg,
             timeout=min(QUERY_TIMEOUT, ctx.config.embed_timeout),
             retry_waits=(),
         )

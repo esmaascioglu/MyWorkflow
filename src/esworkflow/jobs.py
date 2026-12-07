@@ -65,8 +65,16 @@ def enqueue(ctx, kind: str, target: str = "all") -> int:
 
 
 def requeue_stale(ctx, minutes: int = STALE_MINUTES) -> int:
+    """Put `running` jobs of a stopped worker back in the queue; a job that was already started
+    MAX_ATTEMPTS times (it may be what stops the worker) fails instead."""
     before = (datetime.now(UTC) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
     with db.transaction(ctx.conn):
+        ctx.conn.execute(
+            "UPDATE jobs SET state = 'failed', finished_at = ?, error = 'the worker stopped "
+            "during this job ' || attempts || ' times' WHERE state = 'running' "
+            "AND started_at < ? AND attempts >= ?",
+            (utc_now(), before, MAX_ATTEMPTS),
+        )
         return ctx.conn.execute(
             "UPDATE jobs SET state = 'queued' WHERE state = 'running' AND started_at < ?",
             (before,),

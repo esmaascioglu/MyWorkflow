@@ -364,6 +364,21 @@ def handoff_context(h, budget_tokens: int = SESSION_START_BUDGET) -> str:
     return "\n".join(lines)
 
 
+def _note_error(ctx, what: str) -> None:
+    """Log an error of an optional step to `.es/logs/hook-errors.log` and carry on."""
+    import traceback
+
+    from esworkflow.timeutil import utc_now
+
+    try:
+        logs = ctx.brain / "logs"
+        logs.mkdir(mode=0o700, exist_ok=True)
+        with open(logs / "hook-errors.log", "a", encoding="utf-8") as fh:
+            fh.write(f"--- {utc_now()} {what}\n{traceback.format_exc()}\n")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _queue_vault_sync(ctx) -> None:
     """Notes edited in Obsidian since the last sync: queue a sync job (the hook itself only
     compares mtimes; parsing runs in the background worker)."""
@@ -382,7 +397,10 @@ def session_start(ctx, session_id: str, provider: str, cwd, source: str | None) 
 
     started = time.perf_counter()
     session = sessions.touch(ctx, session_id, provider, Path(cwd))
-    _queue_vault_sync(ctx)
+    try:
+        _queue_vault_sync(ctx)
+    except Exception:  # noqa: BLE001 - optional: the handoff below must still be read
+        _note_error(ctx, "session-start vault sync")
     found = None
     if source in ("compact", "resume"):
         found = handoff.own_latest(ctx, session_id)

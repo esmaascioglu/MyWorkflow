@@ -43,6 +43,44 @@ def cache_key(ctx, key: str) -> str:
     return f"{key}#{hashlib.sha1(raw.encode('utf-8')).hexdigest()[:10]}"
 
 
+def _fingerprint_key(key: str) -> str:
+    return f"embed_fingerprint:{key}"
+
+
+def changed(ctx, key: str) -> bool:
+    """Whether the config now names another server model or document prefix than the one the
+    stored vectors of `key` were made with."""
+    model = get(ctx, key)
+    if model is None:
+        return False
+    if model.server_model != str(model_config(ctx, key)["model"]):
+        return True
+    row = ctx.conn.execute(
+        "SELECT value FROM meta WHERE key = ?", (_fingerprint_key(key),)
+    ).fetchone()
+    return row is not None and row[0] != cache_key(ctx, key)
+
+
+def remember_fingerprint(ctx, key: str) -> None:
+    with db.transaction(ctx.conn):
+        ctx.conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (_fingerprint_key(key), cache_key(ctx, key)),
+        )
+
+
+def reset(ctx, key: str) -> None:
+    """Forget a model's vectors and registration (its embedding cache stays: it is keyed by
+    the fingerprint, so old entries are simply never hit)."""
+    model = get(ctx, key)
+    if model is not None:
+        store.drop_table(ctx.conn, model.table)
+    with db.transaction(ctx.conn):
+        ctx.conn.execute("DELETE FROM chunk_vectors WHERE model_key = ?", (key,))
+        ctx.conn.execute("DELETE FROM embed_models WHERE model_key = ?", (key,))
+
+
 def client_for(ctx, key: str):
     from esworkflow.embed.client import EmbedClient
 

@@ -85,3 +85,21 @@ def test_background_worker_embeds(brain, embed_server):
     assert jobs.counts(brain.ctx) == {"done": 2}, (brain.repo / ".es/logs/jobs.log").read_text()
     embedded = brain.db.execute("SELECT count(*) FROM chunk_vectors").fetchone()[0]
     assert embedded == brain.db.execute("SELECT count(*) FROM chunks").fetchone()[0]
+
+
+def test_job_that_keeps_stopping_its_worker_fails(brain):
+    poison = jobs.enqueue(brain.ctx, "embed", "all")
+    other = jobs.enqueue(brain.ctx, "cards", "all")
+    old = "2000-01-01T00:00:00Z"
+    brain.db.execute(
+        "UPDATE jobs SET state = 'running', started_at = ?, attempts = ? WHERE id = ?",
+        (old, jobs.MAX_ATTEMPTS, poison),
+    )
+    brain.db.execute(
+        "UPDATE jobs SET state = 'running', started_at = ?, attempts = 1 WHERE id = ?",
+        (old, other),
+    )
+    assert jobs.requeue_stale(brain.ctx) == 1
+    rows = {r["id"]: r for r in jobs.list_jobs(brain.ctx)}
+    assert rows[poison]["state"] == "failed" and "stopped during this job" in rows[poison]["error"]
+    assert rows[other]["state"] == "queued"

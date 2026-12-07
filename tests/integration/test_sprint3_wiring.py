@@ -124,3 +124,12 @@ def test_rebuild_keeps_embedding_cache(brain, embed_server):
 def test_drop_caches_needs_rebuild(brain, monkeypatch):
     monkeypatch.chdir(brain.repo)
     assert CliRunner().invoke(cli, ["index", "--drop-caches"]).exit_code == 2
+
+
+def test_after_review_never_raises(brain, monkeypatch):
+    def boom(ctx):
+        raise OSError("cannot start the worker")
+
+    monkeypatch.setattr(jobs, "start_background", boom)
+    s = edit(brain)
+    review.after_review(brain.ctx, s.id)  # optional work: never fails the review

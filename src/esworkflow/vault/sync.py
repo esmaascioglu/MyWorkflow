@@ -107,6 +107,9 @@ def _sync_one(ctx, report, rel, fm, body, mtime, old) -> set[str]:
             claims.append((f"{doc_id}#{match['block']}", match["text"].strip(), match["label"]))
 
     with db.transaction(conn):
+        if old is not None and old["doc_id"] != doc_id:  # docs.path is unique: free it first
+            conn.execute("DELETE FROM docs WHERE doc_id = ?", (old["doc_id"],))
+            conn.execute("DELETE FROM claims WHERE doc_id = ?", (old["doc_id"],))
         conn.execute(
             "INSERT INTO docs(doc_id, path, type, summary, node_ids, node_hashes, status, "
             "generated_by, mtime, frontmatter) VALUES (?, ?, ?, ?, ?, ?, coalesce(?, 'current'), "
@@ -127,9 +130,6 @@ def _sync_one(ctx, report, rel, fm, body, mtime, old) -> set[str]:
                 json.dumps(fm, default=str),
             ),
         )
-        if old is not None and old["doc_id"] != doc_id:
-            conn.execute("DELETE FROM docs WHERE doc_id = ?", (old["doc_id"],))
-            conn.execute("DELETE FROM claims WHERE doc_id = ?", (old["doc_id"],))
         conn.execute("DELETE FROM claims WHERE doc_id = ?", (doc_id,))
         for claim_id, text, label in claims:
             conn.execute(
@@ -206,9 +206,16 @@ def _sync_flag(ctx, report, doc_id, rel, fm, node_ids) -> None:
         else:
             target = node_ids[0]
             row = ctx.conn.execute(
-                "SELECT level, reason FROM flags WHERE node_id = ?", (target,)
+                "SELECT level, reason, set_by FROM flags WHERE node_id = ?", (target,)
             ).fetchone()
-            if row is None or (row["level"], row["reason"]) != (level, reason):
+            if row is not None and row["set_by"] != set_by:
+                if (row["level"], row["reason"]) != (level, reason):
+                    report.warnings.append(
+                        f"{rel}: {target} already has a {row['level']} flag set by "
+                        f"{row['set_by']}; the note's flag is ignored (change it with es flag)"
+                    )
+                target = None  # not ours: never overwrite it, never remove it
+            elif row is None or (row["level"], row["reason"]) != (level, reason):
                 flags_mod.set_flag(ctx, target, level, reason, set_by)
                 report.flags_set.append(target)
     for r in mine:  # the note no longer sets a flag on this node: remove the one it set

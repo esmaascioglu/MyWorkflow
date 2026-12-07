@@ -382,7 +382,15 @@ EMBED_BUDGET_S = 20
 def after_review(ctx, session_id: str) -> None:
     """Embed the session's changed code (20 s budget, the rest is queued), mark stale notes,
     queue enrichment for changed nodes without an enriched note, start the background worker.
-    Never raises: a review must not fail because of an optional feature."""
+    Never raises: a review must not fail because of an optional feature. The inline embedding
+    makes no retries and no request past the budget (see `embed_pending(time_budget_s=...)`)."""
+    try:
+        _after_review(ctx, session_id)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _after_review(ctx, session_id: str) -> None:
     from esworkflow import jobs
     from esworkflow.vault.stale import detect_stale
 

@@ -148,3 +148,16 @@ def test_hook_entry_point_stop_blocks(brain):
     }
     out = json.loads(run(["claude", "stop"], json.dumps(payload)))
     assert out == {"decision": "block", "reason": gates.STOP_REASON}
+
+
+def test_session_start_keeps_the_handoff_when_vault_queueing_fails(brain, monkeypatch):
+    def broken(ctx):
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(gates, "_queue_vault_sync", broken)
+    s = sessions.touch(brain.ctx, "cx-1", "codex")
+    handoff.write_handoff(brain.ctx, s, goal="keep going")
+    context = gates.session_start(brain.ctx, "cc-1", "claude", brain.repo, "startup")
+    assert context and "goal: keep going" in context
+    log = (brain.ctx.brain / "logs" / "hook-errors.log").read_text()
+    assert "session-start vault sync" in log and "database is locked" in log

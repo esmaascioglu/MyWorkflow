@@ -717,6 +717,7 @@ def bench_embed(model_list: str, set_path: Path | None, ks: str, keep: bool, rol
             set_path,
             k_values,
             keep=keep,
+            role=role,
         )
     except (ValueError, ModelError, store.VectorsUnavailable, FileNotFoundError) as exc:
         fail(str(exc))

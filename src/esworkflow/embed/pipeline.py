@@ -81,13 +81,16 @@ def match_path(row) -> str:
 
 
 def allowed(cfg: dict, row) -> bool:
+    """Whether a chunk (any mapping with `kind` and `path`) may be sent to the model: always for
+    a local model; for a hosted one only under `allow_paths`, compared by whole path components
+    (`src` allows `src/a.py`, never `src_private/a.py`)."""
     if str(cfg.get("kind") or "local") != "hosted":
         return True
-    allow = [str(a) for a in cfg.get("allow_paths") or []]
+    allow = [str(a).strip().strip("/") for a in cfg.get("allow_paths") or []]
     path = match_path(row)
     if path == "memory":
         return "memory" in allow
-    return any(path.startswith(a) for a in allow if a != "memory")
+    return any(a and a != "memory" and (path == a or path.startswith(a + "/")) for a in allow)
 
 
 def pending_rows(
@@ -243,8 +246,15 @@ def _embed_model(
         model = models.get(ctx, key)
         if client is None:
             client = models.client_for(ctx, key)
+        if time_budget_s is not None:  # bounded: no retry waits, no request past the budget
+            client.retry_waits = ()
+            client.timeout = min(client.timeout, max(1.0, time_budget_s))
+        if model is not None and models.changed(ctx, key):
+            models.reset(ctx, key)  # another server model or prefix: old vectors are invalid
+            model = None
         if model is None:
             model = models.register(ctx, key, client.probe())
+        models.remember_fingerprint(ctx, key)
     except store.VectorsUnavailable as exc:
         report.skipped = str(exc)
         return report
@@ -282,11 +292,21 @@ def _embed_model(
         if time_budget_s is not None and time.perf_counter() - started > time_budget_s:
             break
         part = misses[i : i + batch]
+        if time_budget_s is not None:
+            left = time_budget_s - (time.perf_counter() - started)
+            client.timeout = max(1.0, min(client.timeout, left))
         try:
             vectors = client.embed([r["text"] for r in part])
         except EmbedError as exc:
             report.failed += len(part)
             report.error = str(exc)
+            break
+        if vectors and len(vectors[0]) != model.dim:
+            report.failed += len(part)
+            report.error = (
+                f"{key} now returns {len(vectors[0])}-dimensional vectors, not {model.dim}: "
+                f"the server model changed; run es embed use {key}"
+            )
             break
         with db.transaction(ctx.conn):
             for row, vector in zip(part, vectors, strict=True):
@@ -295,7 +315,7 @@ def _embed_model(
         if progress is not None:
             progress(report.cache_hits + report.embedded, len(rows))
 
-    report.pending = len(pending_rows(ctx, key, chunk_ids, kinds))
+    report.pending = sum(1 for r in pending_rows(ctx, key, chunk_ids, kinds) if allowed(cfg, r))
     if chunk_ids is None and report.pending == 0 and report.error is None:
         if model.status != "ready":
             models.set_status(ctx, key, "ready")

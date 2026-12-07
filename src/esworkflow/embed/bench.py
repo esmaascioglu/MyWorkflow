@@ -215,7 +215,8 @@ def run_bench(
     results = []
     for key in model_keys:
         cfg = models.model_config(ctx, key)
-        result = ModelResult(key=key, server_model=str(cfg["model"]), chunks=len(rows))
+        sendable = [r for r in rows if pipeline.allowed(cfg, r)]  # hosted: allow_paths only
+        result = ModelResult(key=key, server_model=str(cfg["model"]), chunks=len(sendable))
         results.append(result)
         client = (clients or {}).get(key) or models.client_for(ctx, key)
         table = store.table_name(key, "bench")
@@ -223,11 +224,11 @@ def run_bench(
             result.dim = client.probe()
             store.drop_table(ctx.conn, table)
             store.ensure_table(ctx.conn, key, result.dim, prefix="bench")
-            _embed_into(ctx, key, client, table, rows, result)
-            result.index_bytes = result.dim * 4 * len(rows)
+            _embed_into(ctx, key, client, table, sendable, result)
+            result.index_bytes = result.dim * 4 * len(sendable)
             price = cfg.get("price_per_1m_tokens")
-            if str(cfg.get("kind") or "local") == "hosted" and price is not None and rows:
-                avg = sum(tokens(r["text"]) for r in rows) / len(rows)
+            if str(cfg.get("kind") or "local") == "hosted" and price is not None and sendable:
+                avg = sum(tokens(r["text"]) for r in sendable) / len(sendable)
                 result.cost_per_1k_chunks = float(price) * avg * 1000 / 1_000_000
             vec, hyb = ModeResult(), ModeResult()
             vec_ms, hyb_ms = [], []

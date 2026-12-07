@@ -98,3 +98,31 @@ def test_embed_run_cli(brain, monkeypatch, embed_server):
     out = CliRunner().invoke(cli, ["embed", "run"])
     assert out.exit_code == 0 and "embedded" in out.output
     assert "0 chunks to do" in CliRunner().invoke(cli, ["embed", "run"]).output
+
+
+def test_bench_sends_a_hosted_model_only_allowed_chunks(brain, two_models):
+    good, _ = two_models
+    use_fake_model(
+        brain, good, key="good", active=False, kind="hosted", allow_paths=["apps/shop/shop/pricing"]
+    )
+    result = bench.run_bench(brain.ctx, ["good"])
+    allowed = brain.db.execute(
+        "SELECT count(*) FROM chunks WHERE kind = 'code' AND path LIKE 'apps/shop/shop/pricing/%'"
+    ).fetchone()[0]
+    assert result.models[0].chunks == allowed
+    queries = {q["query"] for q in result.queries}
+    texts = [t for t in good.inputs if t not in queries and t != "dimension probe"]
+    assert len(texts) == allowed
+
+
+def test_bench_cli_passes_the_role(brain, two_models, monkeypatch):
+    seen = {}
+
+    def fake_run(ctx, keys, set_path, ks, *, keep=False, role="code", **kw):
+        seen["role"] = role
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(bench, "run_bench", fake_run)
+    monkeypatch.chdir(brain.repo)
+    CliRunner().invoke(cli, ["bench", "embed", "--models", "good", "--role", "text"])
+    assert seen == {"role": "text"}

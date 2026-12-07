@@ -149,3 +149,36 @@ def test_skeleton_notes_synced_at_init_and_mtime_scan(brain):
     assert changed_files(brain.ctx) == []
     write(brain, "20-Data/pricing.md", NOTE)
     assert changed_files(brain.ctx) == ["20-Data/pricing.md"]
+
+
+def test_note_whose_doc_id_changes_syncs(brain):
+    body = (
+        "---\nanchors: {node_ids: [shop.utils.clamp]}\n---\n- Clamp is inclusive [verified] ^c-1\n"
+    )
+    path = write(brain, "20-Data/clamp.md", body)
+    sync.sync_vault(brain.ctx)
+    path.write_text(body.replace("---\nanchors", "---\ndoc_id: clamp-note\nanchors", 1))
+    report = sync.sync_vault(brain.ctx)  # docs.path is unique: no IntegrityError
+    assert not report.skipped
+    rows = brain.db.execute("SELECT doc_id FROM docs WHERE path = '20-Data/clamp.md'").fetchall()
+    assert [r[0] for r in rows] == ["clamp-note"]
+    claims = brain.db.execute("SELECT id FROM claims WHERE doc_id = 'clamp-note'").fetchall()
+    assert [r[0] for r in claims] == ["clamp-note#c-1"]
+
+
+def test_note_never_overwrites_or_removes_a_flag_it_did_not_set(brain):
+    from esworkflow.guard.flags import set_flag
+
+    set_flag(brain.ctx, "shop.utils.clamp", "red", "public contract", "cli")
+    flagged = (
+        "---\nanchors: {node_ids: [shop.utils.clamp]}\nflags: {level: watch, reason: minor}\n---\n"
+    )
+    path = write(brain, "20-Data/clamp-flag.md", flagged)
+    report = sync.sync_vault(brain.ctx)
+    assert any("set by cli" in w for w in report.warnings)
+    flags = {f["node_id"]: f for f in list_flags(brain.ctx)}
+    assert flags["shop.utils.clamp"]["level"] == "red"
+    path.write_text("---\nanchors: {node_ids: [shop.utils.clamp]}\n---\n")
+    sync.sync_vault(brain.ctx)
+    flags = {f["node_id"]: f for f in list_flags(brain.ctx)}
+    assert flags["shop.utils.clamp"]["level"] == "red"  # still there
