@@ -31,9 +31,9 @@ def normalize(vector: list[float]) -> list[float]:
     return [v / norm for v in vector]
 
 
-def cut(text: str) -> str:
-    """At most MAX_TEXT_TOKENS (estimate: 4 characters per token)."""
-    return text[: MAX_TEXT_TOKENS * 4]
+def cut(text: str, max_tokens: int = MAX_TEXT_TOKENS) -> str:
+    """At most `max_tokens` (estimate: 4 characters per token)."""
+    return text[: max_tokens * 4]
 
 
 class EmbedClient:
@@ -55,6 +55,7 @@ class EmbedClient:
         self.model = str(model_cfg["model"])
         # Many embedding models expect a task prefix, different for queries and documents
         # (EmbeddingGemma: "task: search result | query: " and "title: none | text: ").
+        self.max_tokens = int(model_cfg.get("max_input_tokens") or MAX_TEXT_TOKENS)
         self.query_prefix = str(model_cfg.get("query_prefix") or "")
         self.document_prefix = str(model_cfg.get("document_prefix") or "")
         self.kind = str(model_cfg.get("kind") or "local")
@@ -78,7 +79,9 @@ class EmbedClient:
         prefix = self.query_prefix if as_query else self.document_prefix
         out: list[list[float]] = []
         for i in range(0, len(texts), self.batch_size):
-            out += self._batch([cut(prefix + t) for t in texts[i : i + self.batch_size]])
+            out += self._batch(
+                [cut(prefix + t, self.max_tokens) for t in texts[i : i + self.batch_size]]
+            )
         dims = {len(v) for v in out}
         if len(dims) > 1:
             raise EmbedError(f"the server returned vectors of different sizes: {sorted(dims)}")

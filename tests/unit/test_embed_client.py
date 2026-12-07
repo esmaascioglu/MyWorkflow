@@ -84,3 +84,9 @@ def test_query_and_document_prefixes(embed_server):
         "title: none | text: def f(): pass",
         "task: search result | query: where is f",
     ]
+
+
+def test_max_input_tokens_per_model(embed_server):
+    c = client(embed_server, cfg={"max_input_tokens": 10})
+    c.embed(["y" * 200])
+    assert embed_server.inputs[-1] == "y" * 40
