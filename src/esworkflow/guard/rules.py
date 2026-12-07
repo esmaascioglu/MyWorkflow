@@ -101,7 +101,15 @@ def _next_id(ctx) -> str:
     return f"r-{(max(numbers, default=-1) + 1):03d}"
 
 
-def add_rule(ctx, text: str, check_kind: str, spec: dict, severity: str = "block") -> str:
+def add_rule(
+    ctx,
+    text: str,
+    check_kind: str,
+    spec: dict,
+    severity: str = "block",
+    *,
+    promoted_from_lesson: str | None = None,
+) -> str:
     if check_kind not in CHECK_KINDS:
         raise RuleError(f"unknown rule kind {check_kind!r}")
     if severity not in SEVERITIES:
@@ -110,12 +118,22 @@ def add_rule(ctx, text: str, check_kind: str, spec: dict, severity: str = "block
         raise RuleError("a rule needs a text")
     if check_kind == "path" and not spec.get("deny_write"):
         raise RuleError("a path rule needs at least one deny_write glob")
+    if check_kind == "review" and not isinstance(spec.get("nodes", []), list):
+        raise RuleError("a review rule needs a list of node ids in spec.nodes")
     with db.transaction(ctx.conn):
         rule_id = _next_id(ctx)
         ctx.conn.execute(
             "INSERT INTO rules(id, text, check_kind, spec, severity, active, built_in, "
-            "created_at) VALUES (?, ?, ?, ?, ?, 1, 0, ?)",
-            (rule_id, text.strip(), check_kind, json.dumps(spec), severity, utc_now()),
+            "promoted_from_lesson, created_at) VALUES (?, ?, ?, ?, ?, 1, 0, ?, ?)",
+            (
+                rule_id,
+                text.strip(),
+                check_kind,
+                json.dumps(spec),
+                severity,
+                promoted_from_lesson,
+                utc_now(),
+            ),
         )
     return rule_id
 

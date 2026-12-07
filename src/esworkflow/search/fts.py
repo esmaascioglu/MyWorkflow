@@ -99,7 +99,8 @@ def rebuild_chunks(ctx) -> ChunkReport:
             (r["kind"], r["ref_id"], r["part"], r["branch"]): (r["id"], r["content_hash"])
             for r in conn.execute(
                 "SELECT id, kind, ref_id, part, branch, content_hash FROM chunks "
-                "WHERE kind IN ('code', 'note') AND (branch = ? OR branch = ?)",
+                "WHERE kind IN ('code', 'note') AND (branch = ? OR branch = ?) "
+                "AND ref_id NOT LIKE 'n-%'",  # memory notes are managed by memory.notes
                 (ctx.branch, NOTE_BRANCH),
             )
         }
@@ -218,3 +219,39 @@ def search(ctx, query: str, k: int = 8, kinds: list[str] | None = None) -> list[
             ).fetchone()
             hit.summary = row["summary"] if row else None
     return hits
+
+
+def upsert_chunk(
+    ctx,
+    kind: str,
+    ref_id: str,
+    text: str,
+    *,
+    node_id: str | None = None,
+    path: str | None = None,
+) -> None:
+    """One chunk for a memory record (note, mistake, episode). Shared by all branches."""
+    digest = _hash(text)
+    with db.transaction(ctx.conn):
+        row = ctx.conn.execute(
+            "SELECT id, content_hash FROM chunks WHERE kind = ? AND ref_id = ? AND part = 0 "
+            "AND branch = ?",
+            (kind, ref_id, NOTE_BRANCH),
+        ).fetchone()
+        if row is None:
+            ctx.conn.execute(
+                "INSERT INTO chunks(kind, ref_id, part, node_id, path, branch, content_hash, "
+                "text, token_count) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?)",
+                (kind, ref_id, node_id, path, NOTE_BRANCH, digest, text, tokens(text)),
+            )
+        elif row["content_hash"] != digest:
+            ctx.conn.execute(
+                "UPDATE chunks SET node_id = ?, path = ?, content_hash = ?, text = ?, "
+                "token_count = ? WHERE id = ?",
+                (node_id, path, digest, text, tokens(text), row["id"]),
+            )
+
+
+def delete_chunk(ctx, kind: str, ref_id: str) -> None:
+    with db.transaction(ctx.conn):
+        ctx.conn.execute("DELETE FROM chunks WHERE kind = ? AND ref_id = ?", (kind, ref_id))

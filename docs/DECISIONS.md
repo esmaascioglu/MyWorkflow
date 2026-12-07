@@ -44,3 +44,7 @@ differently from what a sprint document says. One line each.
 - 2026-12-06 · sprint 2 step 1 · `db.migrate()` takes an optional `target` version (used by the upgrade test to build a sprint 1 database).
 - 2026-12-06 · sprint 2 step 2 · `sessions.active()` looks for the newest open session of the provider **in the current worktree**, because parallel sessions are meant to run in separate worktrees and linked worktrees share one brain.
 - 2026-12-06 · sprint 2 step 2 · `find_secret` skips a bare 40-character lowercase hex string (a git commit sha), which notes and handoffs mention often; every other long opaque string with letters and digits is still a hit.
+- 2026-12-06 · sprint 2 step 3 · Memory records (notes `n-…`, mistakes, episodes) get FTS chunks with `branch = ''` through `fts.upsert_chunk`; `rebuild_chunks` manages only code chunks and vault-note chunks and leaves memory chunks alone.
+- 2026-12-06 · sprint 2 step 3 · Mistakes also reject unknown node ids (like notes). A mistake without node ids never joins an existing lesson (nothing to share), so it starts its own.
+- 2026-12-06 · sprint 2 step 3 · `lessons.accept` also accepts an `open` lesson (the proposal is built on the fly); `accepted` and `rejected` lessons cannot be accepted. The rule it creates is a `review` rule with `spec = {"nodes": [...]}` and severity `warn`.
+- 2026-12-06 · sprint 2 step 3 · The cache invalidation helpers (step 5) and `past-mistakes.md` (step 7) were written in step 3, because notes and mistakes call them after every write.
