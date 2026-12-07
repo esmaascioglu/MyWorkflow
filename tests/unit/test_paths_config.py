@@ -132,3 +132,35 @@ def test_fast_layout_matches_git(sample_repo, tmp_path):
     wt = tmp_path / "wt"
     git(sample_repo, "worktree", "add", "-q", "-b", "other", str(wt))
     assert paths.fast_layout(wt) is None  # linked worktree: callers ask git
+
+
+def test_optional_sections_written_commented(tmp_path):
+    import tomllib
+
+    cfg, _ = config.default_config(tmp_path, ["."])
+    path = tmp_path / "config.toml"
+    config.save_file(path, cfg, with_optional=True)
+    text = path.read_text()
+    assert "# [embed]" in text and "# [enrich]" in text
+    data = tomllib.loads(text)
+    assert "embed" not in data
+    loaded = config.load_file(path)
+    assert loaded.embed_active == "" and loaded.rrf_k == 60 and loaded.graph_boost == 0.15
+    assert loaded.enrich_enabled is False and loaded.enrich_command[:2] == ["claude", "-p"]
+    assert loaded.stale_similarity_threshold == 0.0 and loaded.embed_batch_size == 32
+
+
+def test_set_value_keeps_comments(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '# mine\n[embed]\nactive = ""  # keep me\nbatch_size = 8\n\n'
+        '[embed.models.local]\nbase_url = "http://x/v1"\nmodel = "m"\n'
+    )
+    config.set_value(path, "embed", "active", "local")
+    text = path.read_text()
+    assert text.startswith('# mine\n[embed]\nactive = "local"')
+    cfg = config.load_file(path)
+    assert cfg.embed_active == "local" and cfg.embed_batch_size == 8
+    assert cfg.embed_models == {"local": {"base_url": "http://x/v1", "model": "m"}}
+    config.set_value(path, "search", "rrf_k", "60")
+    assert config.load_file(path).section("search") == {"rrf_k": "60"}

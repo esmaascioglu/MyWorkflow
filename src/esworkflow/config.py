@@ -14,6 +14,56 @@ from typing import Any
 
 CONFIG_NAME = "config.toml"
 
+DEFAULT_ENRICH_COMMAND = (
+    "claude",
+    "-p",
+    "--output-format",
+    "json",
+    "--tools",
+    "",
+    "--no-session-persistence",
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+)
+
+# Written commented out by `es init`, so the developer can switch features on.
+OPTIONAL_SECTIONS = """
+# ---- optional (sprint 3): embeddings, hybrid search, stale notes, enrichment ----
+# [embed]
+# active = ""                            # empty means: no embeddings, keyword search only
+# batch_size = 32
+# timeout_seconds = 60
+#
+# [embed.models.local]
+# base_url = "http://127.0.0.1:8080/v1"  # any server that offers /v1/embeddings
+# model = "<embedding model id on that server>"
+# kind = "local"
+#
+# [embed.models.hosted-example]
+# base_url = "https://api.example-provider.com/v1"
+# model = "example-embedding-model"
+# api_key_env = "EMBED_API_KEY"          # name of the environment variable, never the key
+# kind = "hosted"
+# allow_paths = ["docs/", "vault/"]      # only chunks from these paths may be sent;
+#                                        # add "memory" to send notes, mistakes, episodes
+# price_per_1m_tokens = 0.0
+#
+# [search]
+# rrf_k = 60
+# graph_boost = 0.15
+#
+# [stale]
+# similarity_threshold = 0.0             # 0 disables the vector signal
+#
+# [enrich]
+# enabled = false                        # sends code to your agent provider when on
+# command = ["claude", "-p", "--output-format", "json", "--tools", "",
+#            "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"]
+# max_nodes = 200
+# prompt_version = "v1"
+# timeout_seconds = 120
+"""
+
 DEFAULT_EXCLUDE = (
     "**/.venv/**",
     "**/venv/**",
@@ -51,6 +101,70 @@ class Config:
         data.setdefault("guard", {})["approval_minutes"] = self.approval_minutes
         return data
 
+    # ---- optional sections (sprint 3); read from `raw` with defaults ----------------------
+
+    def section(self, name: str) -> dict[str, Any]:
+        value = self.raw.get(name, {})
+        return value if isinstance(value, dict) else {}
+
+    @property
+    def embed_active(self) -> str:
+        return str(self.section("embed").get("active", "") or "")
+
+    @property
+    def embed_batch_size(self) -> int:
+        return max(1, int(self.section("embed").get("batch_size", 32)))
+
+    @property
+    def embed_timeout(self) -> float:
+        return float(self.section("embed").get("timeout_seconds", 60))
+
+    @property
+    def embed_models(self) -> dict[str, dict[str, Any]]:
+        models = self.section("embed").get("models", {})
+        return (
+            {k: v for k, v in models.items() if isinstance(v, dict)}
+            if isinstance(models, dict)
+            else {}
+        )
+
+    @property
+    def rrf_k(self) -> int:
+        return int(self.section("search").get("rrf_k", 60))
+
+    @property
+    def graph_boost(self) -> float:
+        return float(self.section("search").get("graph_boost", 0.15))
+
+    @property
+    def stale_similarity_threshold(self) -> float:
+        return float(self.section("stale").get("similarity_threshold", 0.0))
+
+    @property
+    def enrich_enabled(self) -> bool:
+        return bool(self.section("enrich").get("enabled", False))
+
+    @property
+    def enrich_command(self) -> list[str]:
+        command = self.section("enrich").get("command")
+        return (
+            [str(c) for c in command]
+            if isinstance(command, list) and command
+            else list(DEFAULT_ENRICH_COMMAND)
+        )
+
+    @property
+    def enrich_max_nodes(self) -> int:
+        return int(self.section("enrich").get("max_nodes", 200))
+
+    @property
+    def enrich_prompt_version(self) -> str:
+        return str(self.section("enrich").get("prompt_version", "v1"))
+
+    @property
+    def enrich_timeout(self) -> float:
+        return float(self.section("enrich").get("timeout_seconds", 120))
+
 
 def from_dict(data: dict[str, Any]) -> Config:
     project = data.get("project", {})
@@ -75,13 +189,54 @@ def load_file(path: Path) -> Config:
         return from_dict(tomllib.load(fh))
 
 
-def save_file(path: Path, config: Config) -> None:
+def save_file(path: Path, config: Config, *, with_optional: bool = False) -> None:
+    """Write the config. `with_optional` appends the optional sections, commented out, for
+    the ones the config does not set (used when `es init` creates the file)."""
     import os
 
     import tomli_w
 
+    text = tomli_w.dumps(config.to_dict())
+    if with_optional and not any(k in config.raw for k in ("embed", "search", "stale", "enrich")):
+        text = text.rstrip("\n") + "\n" + OPTIONAL_SECTIONS
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(tomli_w.dumps(config.to_dict()), encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def set_value(path: Path, table: str, key: str, value: str) -> None:
+    """Set `key = "value"` in `[table]` by editing the text, so comments and layout survive.
+    Adds the table at the end when it is missing. The result must parse."""
+    import json
+    import os
+    import re
+
+    text = path.read_text(encoding="utf-8")
+    line = f"{key} = {json.dumps(value)}"
+    lines = text.splitlines()
+    header = re.compile(r"^\s*\[([^\[\]]+)\]\s*(#.*)?$")
+    start = next(
+        (
+            i
+            for i, row in enumerate(lines)
+            if (m := header.match(row)) and m.group(1).strip() == table
+        ),
+        None,
+    )
+    if start is None:
+        lines += ["", f"[{table}]", line]
+    else:
+        end = next((i for i in range(start + 1, len(lines)) if header.match(lines[i])), len(lines))
+        key_re = re.compile(rf"^\s*{re.escape(key)}\s*=")
+        hit = next((i for i in range(start + 1, end) if key_re.match(lines[i])), None)
+        if hit is None:
+            lines.insert(start + 1, line)
+        else:
+            lines[hit] = line
+    new = "\n".join(lines) + "\n"
+    tomllib.loads(new)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(new, encoding="utf-8")
     os.replace(tmp, path)
 
 

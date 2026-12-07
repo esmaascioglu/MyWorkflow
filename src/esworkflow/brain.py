@@ -92,12 +92,14 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
         cfg = config_mod.load_file(cfg_path)
         if scopes:
             fresh, notes = config_mod.default_config(brain.parent, scopes)
-            cfg = dataclasses.replace(cfg, scope=fresh.scope, source_roots=fresh.source_roots)
+            if (fresh.scope, fresh.source_roots) != (cfg.scope, cfg.source_roots):
+                cfg = dataclasses.replace(cfg, scope=fresh.scope, source_roots=fresh.source_roots)
+                config_mod.save_file(cfg_path, cfg)
             messages += notes
     else:
         cfg, notes = config_mod.default_config(brain.parent, scopes)
         messages += notes
-    config_mod.save_file(cfg_path, cfg)
+        config_mod.save_file(cfg_path, cfg, with_optional=True)
 
     conn = db.open_brain_db(brain)
     ctx = Ctx(root=root, brain=brain, branch=gitutil.current_branch(root), config=cfg, conn=conn)
