@@ -489,8 +489,11 @@ class _Builder:
         for node in self.nodes.values():
             if node.parent == self.module_id:
                 covered.update(range(node.start_line, node.end_line + 1))
+        # Blank lines are left out, so that moving code around does not change the module.
         text = "".join(
-            line for number, line in enumerate(self.lines, start=1) if number not in covered
+            line
+            for number, line in enumerate(self.lines, start=1)
+            if number not in covered and line.strip()
         )
         module = Node(
             id=self.module_id,
@@ -524,6 +527,15 @@ def parse_source(source: str, rel_path: str, module_id: str) -> ParsedFile:
         bindings=builder.bindings,
         collisions=builder.collisions,
     )
+
+
+def decode_source(data: bytes) -> str:
+    """Decode file bytes honoring the encoding declaration (PEP 263) and a BOM."""
+    import io
+
+    encoding, _ = tokenize.detect_encoding(io.BytesIO(data).readline)
+    text = data.decode(encoding)
+    return text.removeprefix("\ufeff")
 
 
 def read_source(path: Path) -> str:

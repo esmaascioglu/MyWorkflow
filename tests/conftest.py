@@ -49,7 +49,7 @@ class Brain:
 def brain(sample_repo: Path):
     from esworkflow.brain import init_brain, open_ctx
 
-    init_brain(sample_repo, scopes=["apps/shop"])
+    init_brain(sample_repo, scopes=["apps/shop"]).ctx.close()
     ctx = open_ctx(sample_repo)
     try:
         yield Brain(repo=sample_repo, db=ctx.conn, config=ctx.config, ctx=ctx)

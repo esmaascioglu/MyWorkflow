@@ -13,3 +13,10 @@ differently from what a sprint document says. One line each.
 - 2026-12-06 · step 5 · Parameters and local variables shadow module-level names, so `def run(helper): helper()` gives `unresolved:helper`, never the module function.
 - 2026-12-06 · step 5 · A method call on a module-level constant (`REGION_FACTORS.get(...)`) gives an `unresolved:` call edge plus a `references` edge to the constant's module. Several names from one `from x import a, b` give one `imports` edge per statement.
 - 2026-12-06 · step 5 · The assertion "nothing under apps/other is in the graph" is a property of the scope filter and is tested with the index (step 6).
+- 2026-12-06 · step 6 · A module node's text leaves out blank lines, so adding a blank line above a function changes no version (the step 6 test requires it).
+- 2026-12-06 · step 6 · A snapshot is created lazily, at the first version or edge write. A run whose files all hit the cache, or whose changed files only moved code, creates none.
+- 2026-12-06 · step 6 · Edges are matched by `(source, target, type, key)`: an unchanged edge keeps its row (line and path are updated in place), so edge history only records real changes.
+- 2026-12-06 · step 6 · Files to re-resolve after a change: files with an edge to or from an added, modified or deleted node, plus files with an `unresolved:` edge whose text contains the short name of an added node.
+- 2026-12-06 · step 6 · Snapshots caused by a hook (`session_id` set) are stored with `dirty = 1` without asking git; other snapshots run `git diff --quiet HEAD -- <scope>`.
+- 2026-12-06 · step 6 · Globs (`exclude`, `deny_write`) use fnmatch semantics where `*` also matches `/`, plus `**/` for zero or more segments (`esworkflow/globs.py`). A broad match is the safe side for deny rules.
+- 2026-12-06 · step 6 · `esworkflow/brain.py` holds the `Ctx` object (worktree root, brain folder, branch, config, connection) and `init_brain()`, the library function behind `es init`.

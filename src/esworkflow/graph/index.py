@@ -1,1 +1,478 @@
-"""Placeholder; implemented in a later step of sprint 1."""
+"""Store the graph, keep its history and refresh it cheaply.
+
+A full index and an incremental index run the same algorithm: hash every candidate file, parse
+only the files whose hash changed (the parse cache), then update node versions and edges in one
+transaction. Unchanged nodes keep their versions; a node that only moved is updated in place.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from esworkflow import db, gitutil, globs
+from esworkflow.graph.builder import decode_source, module_id_for, parse_source
+from esworkflow.graph.model import UNRESOLVED_PREFIX, Edge, Node, ParsedFile
+from esworkflow.graph.resolve import resolve_full
+from esworkflow.timeutil import utc_now
+
+
+@dataclass
+class IndexReport:
+    files_seen: int = 0
+    files_parsed: int = 0
+    cache_hits: int = 0
+    nodes_added: int = 0
+    nodes_modified: int = 0
+    nodes_deleted: int = 0
+    edges_total: int = 0
+    unresolved_edges: int = 0
+    collisions: int = 0
+    syntax_errors: int = 0
+    duration_ms: float = 0.0
+    snapshot_id: int | None = None
+    files_deleted: int = 0
+    added: list[str] = field(default_factory=list)
+    modified: list[str] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+    errors: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def changed(self) -> bool:
+        return self.snapshot_id is not None
+
+
+def file_hash(data: bytes) -> str:
+    return "sha1:" + hashlib.sha1(data).hexdigest()
+
+
+# ---- which files belong to the index ------------------------------------------------------
+
+
+def in_scope(ctx, rel_path: str) -> bool:
+    if not rel_path.endswith(".py"):
+        return False
+    if globs.match_any(rel_path, ctx.config.exclude):
+        return False
+    for scope in ctx.config.scope:
+        if scope == "." or rel_path == scope or rel_path.startswith(scope.rstrip("/") + "/"):
+            return True
+    return False
+
+
+def collect_files(ctx) -> list[str]:
+    """All `*.py` files under the scope, minus the exclude patterns. Repo-relative POSIX paths."""
+    found: set[str] = set()
+    root = ctx.root
+    for scope in ctx.config.scope:
+        top = root if scope == "." else root / scope
+        if not top.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(top):
+            rel_dir = Path(dirpath).relative_to(root).as_posix()
+            rel_dir = "" if rel_dir == "." else rel_dir + "/"
+            keep = []
+            for name in dirnames:
+                if name in (".git", ".es"):
+                    continue
+                probe = f"{rel_dir}{name}/__probe__.py"
+                if globs.match_any(probe, ctx.config.exclude):
+                    continue
+                keep.append(name)
+            dirnames[:] = sorted(keep)
+            for name in filenames:
+                if name.endswith(".py"):
+                    rel = rel_dir + name
+                    if in_scope(ctx, rel):
+                        found.add(rel)
+    return sorted(found)
+
+
+def module_id(ctx, rel_path: str) -> str:
+    return module_id_for(rel_path, ctx.config.source_roots, ctx.config.scope)
+
+
+# ---- database reads -----------------------------------------------------------------------
+
+
+def _stored_hashes(ctx) -> dict[str, str]:
+    rows = ctx.conn.execute(
+        "SELECT path, content_hash FROM files WHERE branch = ?", (ctx.branch,)
+    ).fetchall()
+    return {r["path"]: r["content_hash"] for r in rows}
+
+
+def current_kinds(ctx) -> dict[str, str]:
+    rows = ctx.conn.execute(
+        "SELECT nv.node_id, n.kind FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
+        "WHERE nv.branch = ? AND nv.valid_to IS NULL",
+        (ctx.branch,),
+    ).fetchall()
+    return {r["node_id"]: r["kind"] for r in rows}
+
+
+def _current_versions(ctx, rel_path: str) -> dict[str, dict]:
+    rows = ctx.conn.execute(
+        "SELECT rowid, node_id, content_hash, path, start_line, end_line FROM node_versions "
+        "WHERE branch = ? AND path = ? AND valid_to IS NULL",
+        (ctx.branch, rel_path),
+    ).fetchall()
+    return {r["node_id"]: dict(r) for r in rows}
+
+
+# ---- the algorithm ------------------------------------------------------------------------
+
+
+class _Run:
+    def __init__(self, ctx, kind: str, session_id: str | None):
+        self.ctx = ctx
+        self.conn = ctx.conn
+        self.kind = kind
+        self.session_id = session_id
+        self.report = IndexReport()
+        self.snapshot_id: int | None = None
+        self._parsed_cache: dict[str, ParsedFile | None] = {}
+        self._module_paths: dict[str, str] | None = None
+
+    def snapshot(self) -> int:
+        if self.snapshot_id is None:
+            root = self.ctx.root
+            sha = gitutil.head_sha(root)
+            dirty = (
+                1 if self.session_id else int(gitutil.is_dirty(root, list(self.ctx.config.scope)))
+            )
+            cur = self.conn.execute(
+                "INSERT INTO snapshots(branch, commit_sha, dirty, kind, session_id, author, "
+                "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    self.ctx.branch,
+                    sha,
+                    dirty,
+                    self.kind,
+                    self.session_id,
+                    gitutil.last_commit_info(root) if sha else None,
+                    utc_now(),
+                ),
+            )
+            self.snapshot_id = cur.lastrowid
+        return self.snapshot_id
+
+    def parse_disk(self, rel_path: str) -> ParsedFile | None:
+        if rel_path not in self._parsed_cache:
+            try:
+                data = (self.ctx.root / rel_path).read_bytes()
+                pf = parse_source(decode_source(data), rel_path, module_id(self.ctx, rel_path))
+            except (OSError, SyntaxError, UnicodeDecodeError, LookupError):
+                pf = None
+            self._parsed_cache[rel_path] = pf
+        return self._parsed_cache[rel_path]
+
+    def lookup_module(self, mod_id: str) -> ParsedFile | None:
+        if self._module_paths is None:
+            rows = self.conn.execute(
+                "SELECT nv.node_id, nv.path FROM node_versions nv JOIN nodes n "
+                "ON n.id = nv.node_id WHERE nv.branch = ? AND nv.valid_to IS NULL "
+                "AND n.kind = 'module'",
+                (self.ctx.branch,),
+            ).fetchall()
+            self._module_paths = {r["node_id"]: r["path"] for r in rows}
+        path = self._module_paths.get(mod_id)
+        if path is None:
+            return None
+        pf = self.parse_disk(path)
+        return pf if pf is not None and pf.error is None else None
+
+    def run(self, candidates: list[str], deleted: list[str]) -> IndexReport:
+        start = time.perf_counter()
+        ctx, report = self.ctx, self.report
+        stored = _stored_hashes(ctx)
+        report.files_seen = len(candidates)
+
+        to_parse: list[tuple[str, str]] = []
+        for rel_path in candidates:
+            try:
+                data = (ctx.root / rel_path).read_bytes()
+            except OSError:
+                deleted.append(rel_path)
+                continue
+            digest = file_hash(data)
+            if stored.get(rel_path) == digest:
+                report.cache_hits += 1
+                continue
+            to_parse.append((rel_path, digest))
+            try:
+                text = decode_source(data)
+            except (SyntaxError, UnicodeDecodeError, LookupError) as exc:
+                self._parsed_cache[rel_path] = ParsedFile(
+                    rel_path, module_id(ctx, rel_path), [], [], f"{type(exc).__name__}: {exc}"
+                )
+                continue
+            self._parsed_cache[rel_path] = parse_source(text, rel_path, module_id(ctx, rel_path))
+        deleted = sorted({p for p in deleted if p in stored})
+
+        if not to_parse and not deleted:
+            report.duration_ms = (time.perf_counter() - start) * 1000
+            return report
+
+        with db.transaction(self.conn):
+            self._apply(to_parse, deleted)
+        report.snapshot_id = self.snapshot_id
+        report.duration_ms = (time.perf_counter() - start) * 1000
+        return report
+
+    def _apply(self, to_parse: list[tuple[str, str]], deleted: list[str]) -> None:
+        ctx, conn, report = self.ctx, self.conn, self.report
+        now = utc_now()
+        parsed: list[ParsedFile] = []
+        for rel_path, digest in to_parse:
+            pf = self._parsed_cache[rel_path]
+            report.files_parsed += 1
+            conn.execute(
+                "INSERT INTO files(path, branch, content_hash, error, indexed_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(path, branch) DO UPDATE SET "
+                "content_hash = excluded.content_hash, error = excluded.error, "
+                "indexed_at = excluded.indexed_at",
+                (rel_path, ctx.branch, digest, pf.error, now),
+            )
+            if pf.error:
+                report.syntax_errors += 1
+                report.errors[rel_path] = pf.error
+                continue  # keep the previous versions of its nodes
+            report.collisions += pf.collisions
+            parsed.append(pf)
+
+        # Known ids after pass 1: current ids of the branch, with the re-parsed files replaced.
+        kinds = current_kinds(ctx)
+        replaced_paths = {pf.path for pf in parsed} | set(deleted)
+        if replaced_paths:
+            for rel_path in replaced_paths:
+                for node_id in _current_versions(ctx, rel_path):
+                    kinds.pop(node_id, None)
+        for pf in parsed:
+            for node in pf.nodes:
+                kinds[node.id] = node.kind
+
+        # Node versions.
+        changed_ids: set[str] = set()
+        added_ids: set[str] = set()
+        for pf in parsed:
+            self._update_versions(pf, changed_ids, added_ids)
+        for rel_path in deleted:
+            for node_id, row in _current_versions(ctx, rel_path).items():
+                self._close_version(row["rowid"])
+                report.deleted.append(node_id)
+                changed_ids.add(node_id)
+            conn.execute("DELETE FROM files WHERE path = ? AND branch = ?", (rel_path, ctx.branch))
+            report.files_deleted += 1
+
+        # Which files must be resolved again.
+        resolve_paths = {pf.path for pf in parsed}
+        resolve_paths |= self._dependent_paths(changed_ids, added_ids)
+        resolve_paths -= set(deleted)
+        to_resolve = [pf for pf in parsed]
+        for rel_path in sorted(resolve_paths - {pf.path for pf in parsed}):
+            pf = self.parse_disk(rel_path)
+            if pf is not None and pf.error is None:
+                to_resolve.append(pf)
+
+        resolution = resolve_full(to_resolve, kinds, lookup_module=self.lookup_module)
+        for node_id, kind in resolution.external.items():
+            conn.execute(
+                "INSERT INTO nodes(id, kind, external) VALUES (?, ?, 1) ON CONFLICT(id) DO "
+                "UPDATE SET kind = excluded.kind WHERE nodes.external = 1",
+                (node_id, kind),
+            )
+        for node_id in resolution.unresolved:
+            conn.execute(
+                "INSERT OR IGNORE INTO nodes(id, kind, external) VALUES (?, 'unresolved', 0)",
+                (node_id,),
+            )
+        self._update_edges({pf.path for pf in to_resolve} | set(deleted), resolution.edges)
+
+        report.edges_total = conn.execute(
+            "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL", (ctx.branch,)
+        ).fetchone()[0]
+        report.unresolved_edges = conn.execute(
+            "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL "
+            "AND target LIKE 'unresolved:%'",
+            (ctx.branch,),
+        ).fetchone()[0]
+        report.nodes_added = len(report.added)
+        report.nodes_modified = len(report.modified)
+        report.nodes_deleted = len(report.deleted)
+
+    def _close_version(self, rowid: int) -> None:
+        self.conn.execute(
+            "UPDATE node_versions SET valid_to = ? WHERE rowid = ?", (self.snapshot(), rowid)
+        )
+
+    def _insert_version(self, node: Node) -> None:
+        conn, branch = self.conn, self.ctx.branch
+        conn.execute(
+            "INSERT INTO nodes(id, kind, external) VALUES (?, ?, 0) ON CONFLICT(id) DO UPDATE "
+            "SET kind = excluded.kind, external = 0",
+            (node.id, node.kind),
+        )
+        # The same id defined in another file (two files with one module id): last one wins.
+        for row in conn.execute(
+            "SELECT rowid FROM node_versions WHERE branch = ? AND node_id = ? "
+            "AND valid_to IS NULL AND path != ?",
+            (branch, node.id, node.path),
+        ).fetchall():
+            self._close_version(row["rowid"])
+            self.report.collisions += 1
+        conn.execute(
+            "INSERT INTO node_versions(node_id, branch, content_hash, text, doc, path, "
+            "start_line, end_line, valid_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                node.id,
+                branch,
+                node.content_hash,
+                node.text,
+                node.doc,
+                node.path,
+                node.start_line,
+                node.end_line,
+                self.snapshot(),
+            ),
+        )
+
+    def _update_versions(self, pf: ParsedFile, changed: set[str], added: set[str]) -> None:
+        current = _current_versions(self.ctx, pf.path)
+        report = self.report
+        for node in pf.nodes:
+            old = current.pop(node.id, None)
+            if old is None:
+                self._insert_version(node)
+                report.added.append(node.id)
+                changed.add(node.id)
+                added.add(node.id)
+            elif old["content_hash"] == node.content_hash:
+                if (old["start_line"], old["end_line"]) != (node.start_line, node.end_line):
+                    self.conn.execute(
+                        "UPDATE node_versions SET path = ?, start_line = ?, end_line = ? "
+                        "WHERE rowid = ?",
+                        (node.path, node.start_line, node.end_line, old["rowid"]),
+                    )
+            else:
+                self._close_version(old["rowid"])
+                self._insert_version(node)
+                report.modified.append(node.id)
+                changed.add(node.id)
+        for node_id, row in current.items():
+            self._close_version(row["rowid"])
+            report.deleted.append(node_id)
+            changed.add(node_id)
+
+    def _dependent_paths(self, changed: set[str], added: set[str]) -> set[str]:
+        """Files with an edge to or from a changed node, or to an unresolved id that an added
+        node may now resolve."""
+        if not changed:
+            return set()
+        conn, branch = self.conn, self.ctx.branch
+        paths: set[str] = set()
+        ids = sorted(changed)
+        for i in range(0, len(ids), 500):
+            chunk = ids[i : i + 500]
+            marks = ",".join("?" * len(chunk))
+            rows = conn.execute(
+                f"SELECT DISTINCT path FROM edges WHERE branch = ? AND valid_to IS NULL "
+                f"AND (target IN ({marks}) OR source IN ({marks}))",
+                (branch, *chunk, *chunk),
+            ).fetchall()
+            paths.update(r["path"] for r in rows if r["path"])
+        if added:
+            names = {node_id.rsplit(".", 1)[-1] for node_id in added}
+            rows = conn.execute(
+                "SELECT DISTINCT path, target FROM edges WHERE branch = ? AND valid_to IS NULL "
+                "AND target LIKE 'unresolved:%'",
+                (branch,),
+            ).fetchall()
+            for r in rows:
+                text = r["target"][len(UNRESOLVED_PREFIX) :]
+                if r["path"] and any(name in text for name in names):
+                    paths.add(r["path"])
+        return paths
+
+    def _update_edges(self, paths: set[str], new_edges: list[Edge]) -> None:
+        conn, branch = self.conn, self.ctx.branch
+        old: dict[tuple, dict] = {}
+        for rel_path in paths:
+            for r in conn.execute(
+                "SELECT rowid, source, target, type, key, path, line FROM edges "
+                "WHERE branch = ? AND path = ? AND valid_to IS NULL",
+                (branch, rel_path),
+            ).fetchall():
+                old[(r["source"], r["target"], r["type"], r["key"])] = dict(r)
+        for edge in new_edges:
+            ident = (edge.source, edge.target, edge.type, edge.key)
+            row = old.pop(ident, None)
+            if row is None:
+                conn.execute(
+                    "INSERT INTO edges(branch, source, target, type, key, path, line, "
+                    "valid_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        branch,
+                        edge.source,
+                        edge.target,
+                        edge.type,
+                        edge.key,
+                        edge.path,
+                        edge.line,
+                        self.snapshot(),
+                    ),
+                )
+            elif (row["path"], row["line"]) != (edge.path, edge.line):
+                conn.execute(
+                    "UPDATE edges SET path = ?, line = ? WHERE rowid = ?",
+                    (edge.path, edge.line, row["rowid"]),
+                )
+        for row in old.values():
+            conn.execute(
+                "UPDATE edges SET valid_to = ? WHERE rowid = ?", (self.snapshot(), row["rowid"])
+            )
+
+
+def full_index(ctx, *, session_id: str | None = None) -> IndexReport:
+    files = collect_files(ctx)
+    present = set(files)
+    gone = [p for p in _stored_hashes(ctx) if p not in present]
+    return _Run(ctx, "full", session_id).run(files, gone)
+
+
+def index_files(ctx, rel_paths: list[str], *, session_id: str | None = None) -> IndexReport:
+    """Incremental index of the given repo-relative paths. Paths outside the scope are ignored;
+    paths that no longer exist on disk are treated as deleted."""
+    candidates, deleted = [], []
+    for rel_path in dict.fromkeys(rel_paths):
+        if not in_scope(ctx, rel_path):
+            continue
+        if (ctx.root / rel_path).is_file():
+            candidates.append(rel_path)
+        else:
+            deleted.append(rel_path)
+    return _Run(ctx, "incremental", session_id).run(candidates, deleted)
+
+
+def sync_with_git(ctx) -> IndexReport:
+    """Catch up when hooks did not run: hash every file under the scope (no parsing) and index
+    the ones that differ from the stored hashes."""
+    stored = _stored_hashes(ctx)
+    files = collect_files(ctx)
+    differing = []
+    for rel_path in files:
+        try:
+            digest = file_hash((ctx.root / rel_path).read_bytes())
+        except OSError:
+            continue
+        if stored.get(rel_path) != digest:
+            differing.append(rel_path)
+    present = set(files)
+    gone = [p for p in stored if p not in present]
+    report = index_files(ctx, differing + gone)
+    report.files_seen = len(files)
+    report.cache_hits = len(files) - len(differing)
+    return report
