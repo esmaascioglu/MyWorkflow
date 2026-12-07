@@ -399,6 +399,60 @@ def rule_remove(rule_id: str) -> None:
     click.echo(f"removed {rule_id}")
 
 
+# ---- check -------------------------------------------------------------------------------
+
+
+@cli.command()
+@click.argument("target", required=False)
+@click.option("--staged", is_flag=True, help="Check the staged files (pre-commit).")
+@click.option("--strict", is_flag=True, help="Red flags fail the check instead of warning.")
+@click.option("--json", "as_json", is_flag=True)
+@click.option("--install-hook", is_flag=True, help="Install the git pre-commit hook.")
+def check(
+    target: str | None, staged: bool, strict: bool, as_json: bool, install_hook: bool
+) -> None:
+    """Brain folder, path rules, red flags, syntax and graph freshness of the changes."""
+    from dataclasses import asdict
+
+    from esworkflow.graph.query import UnknownTarget
+    from esworkflow.guard.check import install_pre_commit, run_check
+
+    ctx = open_brain()
+    if install_hook:
+        result = install_pre_commit(ctx.root)
+        click.echo(result.message)
+        if not result.installed:
+            click.echo(f"  {result.line}")
+        return
+    try:
+        report = run_check(
+            ctx, repo_target(ctx, target) if target else None, staged=staged, strict=strict
+        )
+    except UnknownTarget as exc:
+        fail(str(exc))
+    ctx.close()
+    if as_json:
+        click.echo(
+            json.dumps(
+                {
+                    "exit_code": report.exit_code,
+                    "files": report.files,
+                    "changed_nodes": report.changed_nodes,
+                    "items": [asdict(i) for i in report.items],
+                },
+                indent=2,
+            )
+        )
+    else:
+        for item in report.items:
+            click.echo(f"[{item.status:4}] {item.name}")
+            for detail in item.details:
+                click.echo(f"       {detail}")
+        if report.failed:
+            click.echo("es check failed", err=True)
+    sys.exit(report.exit_code)
+
+
 # ---- Claude Code -------------------------------------------------------------------------
 
 

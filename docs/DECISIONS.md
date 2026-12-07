@@ -33,3 +33,5 @@ differently from what a sprint document says. One line each.
 - 2026-12-06 · step 11 · An indirect flag (on a caller or callee) whose flag sits on a node that is already reported directly is left out, so a flagged function does not also warn about its own nested functions.
 - 2026-12-06 · step 11 · `MultiEdit`/`Write` give `old_text = None`, as does `Edit` with `replace_all`. `NotebookEdit` uses `notebook_path`; it is not a `.py` file, so only the path rules apply.
 - 2026-12-06 · step 11 · A red flag reason names the touched node; when the flag is inherited from a class or module, the reason adds "(The flag is set on <ancestor>.)". Several red findings are joined in one reason.
+- 2026-12-06 · step 12 · The pre-commit hook line is `[ -x <abs es> ] && exec <abs es> check --staged || exit 0`: it uses the absolute path (git clients may run hooks with another PATH) and lets the commit through when `es` is no longer installed, so an uninstalled tool never blocks commits.
+- 2026-12-06 · step 12 · `es check --strict` makes red flags a failure (exit 1); without it they are warnings, as the sprint says. A TARGET limits the check to that file or node.
