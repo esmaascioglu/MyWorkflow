@@ -67,12 +67,12 @@ def test_orange_direct_gives_card(brain):
     assert "tests: tests.pricing.test_rules.test_floor" in d.context
 
 
-def test_orange_indirect_gives_one_line(brain):
+def test_orange_indirect_gives_brief_card(brain):
     set_flag(brain.ctx, "shop.utils.clamp", "orange", "shared helper", "cli")
     d = gates.pre_edit(brain.ctx, req(brain, RULES, "    floor = _segment_floor(segment)"))
     assert d.action == "allow"
     assert d.context == (
-        "Note: shop.utils.clamp is flagged orange (shared helper) and depends on this code."
+        "[node] shop.utils.clamp flag=orange callers=1 mistakes=0 (brain.node_card for details)"
     )
 
 

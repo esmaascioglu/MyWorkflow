@@ -6,6 +6,44 @@ Deleting the whole table never changes a card's text; it only costs a rebuild.
 from __future__ import annotations
 
 from esworkflow import db
+from esworkflow.cards.card import Card, build_card
+from esworkflow.timeutil import utc_now
+
+
+def _key(ctx, node_id: str) -> str | None:
+    row = ctx.conn.execute(
+        "SELECT content_hash FROM node_versions WHERE branch = ? AND node_id = ? "
+        "AND valid_to IS NULL",
+        (ctx.branch, node_id),
+    ).fetchone()
+    return row["content_hash"] if row else None
+
+
+def get_with_status(ctx, node_id: str, detail: str = "full") -> tuple[Card, bool]:
+    """(card, cache hit). A row is used only when its key equals the node's current hash."""
+    key = _key(ctx, node_id)
+    row = ctx.conn.execute(
+        "SELECT card_key, text, token_count FROM card_cache WHERE node_id = ? AND branch = ? "
+        "AND detail = ?",
+        (node_id, ctx.branch, detail),
+    ).fetchone()
+    if row is not None and key is not None and row["card_key"] == key:
+        return Card(node_id, row["text"], row["token_count"], detail), True
+    card = build_card(ctx, node_id, detail)
+    if key is not None:
+        with db.transaction(ctx.conn):
+            ctx.conn.execute(
+                "INSERT INTO card_cache(node_id, branch, detail, card_key, text, token_count, "
+                "built_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(node_id, branch, detail) DO "
+                "UPDATE SET card_key = excluded.card_key, text = excluded.text, "
+                "token_count = excluded.token_count, built_at = excluded.built_at",
+                (node_id, ctx.branch, detail, key, card.text, card.tokens, utc_now()),
+            )
+    return card, False
+
+
+def get(ctx, node_id: str, detail: str = "full") -> Card:
+    return get_with_status(ctx, node_id, detail)[0]
 
 
 def with_descendants(ctx, node_ids: list[str]) -> list[str]:

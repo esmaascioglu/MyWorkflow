@@ -6,7 +6,6 @@ data: it is shown to the agent, never executed, and never changes a decision.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import time
 from dataclasses import dataclass, field
@@ -125,35 +124,6 @@ def touched_nodes(ctx, rel: str, old_text: str | None, root: Path) -> list[str]:
     return innermost or all_ids
 
 
-def build_card(ctx, node_id: str, flags: dict) -> str:
-    info = query.node(ctx, node_id) or {}
-    lines_count = (info.get("end_line") or 0) - (info.get("start_line") or 0) + 1
-    out = [f"[node] {node_id} ({info.get('kind', '?')}, {lines_count} lines)"]
-    flag = query.effective_flag(ctx, node_id, flags)
-    if flag:
-        on = f", set on {flag.node_id}" if flag.node_id != node_id else ""
-        out.append(f"flag: {flag.level} ({flag.reason}{on})")
-    if info.get("doc"):
-        out.append(f"does: {info['doc']}")
-    callers = query.callers(ctx, node_id)
-    flagged = []
-    for caller in callers:
-        f = query.effective_flag(ctx, caller, flags)
-        if f:
-            flagged.append(f"{caller} [{f.level}]")
-    line = f"callers: {len(callers)}"
-    if flagged:
-        line += ", flagged: " + ", ".join(flagged)
-    out.append(line)
-    tests = query.tests_for(ctx, node_id)[:3]
-    out.append("tests: " + (", ".join(tests) if tests else "none found"))
-    return "\n".join(out)
-
-
-def _card_hash(text: str) -> str:
-    return "sha1:" + hashlib.sha1(text.encode("utf-8")).hexdigest()
-
-
 # ---- pre-edit ----------------------------------------------------------------------------
 
 
@@ -182,30 +152,31 @@ def _pre_edit(ctx, req: EditRequest) -> GateDecision:
         return GateDecision("allow", None, None, [])
 
     touched = touched_nodes(ctx, rel, req.old_text, ctx.root)
-    flags = query.all_flags(ctx)
-    if not touched or not flags:
+    if not touched:
         return GateDecision("allow", None, None, touched)
+    flags = query.all_flags(ctx)
 
     direct: list[tuple[str, query.Flag]] = []
-    for node_id in touched:
-        f = query.effective_flag(ctx, node_id, flags)
-        if f:
-            direct.append((node_id, f))
-    touched_set = set(touched)
-    neighbours: list[str] = []
-    for node_id in touched:
-        for other in [*query.callers(ctx, node_id), *query.callees(ctx, node_id)]:
-            if other not in touched_set and other not in neighbours:
-                neighbours.append(other)
-    # A neighbour whose flag sits on a node already reported directly (for example a nested
-    # function of a flagged function) adds nothing.
-    covered = {f.node_id for _, f in direct}
     indirect: list[tuple[str, query.Flag]] = []
-    for node_id in neighbours:
-        f = query.effective_flag(ctx, node_id, flags)
-        if f and f.node_id not in covered:
-            covered.add(f.node_id)
-            indirect.append((node_id, f))
+    if flags:
+        for node_id in touched:
+            f = query.effective_flag(ctx, node_id, flags)
+            if f:
+                direct.append((node_id, f))
+        touched_set = set(touched)
+        neighbours: list[str] = []
+        for node_id in touched:
+            for other in [*query.callers(ctx, node_id), *query.callees(ctx, node_id)]:
+                if other not in touched_set and other not in neighbours:
+                    neighbours.append(other)
+        # A neighbour whose flag sits on a node already reported directly (for example a
+        # nested function of a flagged function) adds nothing.
+        covered = {f.node_id for _, f in direct}
+        for node_id in neighbours:
+            f = query.effective_flag(ctx, node_id, flags)
+            if f and f.node_id not in covered:
+                covered.add(f.node_id)
+                indirect.append((node_id, f))
 
     reds = [f"Red flag on {n}: {f.reason}." + _on(n, f) for n, f in direct if f.level == "red"]
     reds += [
@@ -221,43 +192,17 @@ def _pre_edit(ctx, req: EditRequest) -> GateDecision:
         reason += f" Ask the developer. They can allow one edit with: es approve {first}"
         return GateDecision("deny", reason, None, touched)
 
-    parts: list[str] = []
-    budget = ctx.config.hook_budget_tokens
-    used = 0
-    cards = cache_hits = 0
-    for node_id, f in direct:
-        if f.level != "orange":
-            continue
-        card = build_card(ctx, node_id, flags)
-        digest = _card_hash(card)
-        row = ctx.conn.execute(
-            "SELECT card_hash FROM session_cards WHERE session_id = ? AND node_id = ?",
-            (req.session_id, node_id),
-        ).fetchone()
-        if row is not None and row["card_hash"] == digest:
-            cache_hits += 1
-            continue
-        if used + tokens(card) > budget:
-            break
-        parts.append(card)
-        used += tokens(card)
-        cards += 1
-        with db.transaction(ctx.conn):
-            ctx.conn.execute(
-                "INSERT INTO session_cards(session_id, node_id, card_hash) VALUES (?, ?, ?) "
-                "ON CONFLICT(session_id, node_id) DO UPDATE SET card_hash = excluded.card_hash",
-                (req.session_id, node_id, digest),
-            )
-    for node_id, f in indirect:
-        if f.level != "orange":
-            continue
-        line = f"Note: {node_id} is flagged orange ({f.reason}) and depends on this code."
-        if used + tokens(line) > budget:
-            break
-        parts.append(line)
-        used += tokens(line)
-    context = "\n\n".join(parts) if parts else None
-    return GateDecision("allow", None, context, touched, cards=cards, cache_hits=cache_hits)
+    from esworkflow.cards.budget import cards_for_edit
+
+    cardset = cards_for_edit(ctx, req.session_id, touched, [n for n, _ in indirect])
+    return GateDecision(
+        "allow",
+        None,
+        cardset.text,
+        touched,
+        cards=len(cardset.cards),
+        cache_hits=cardset.cache_hits,
+    )
 
 
 def _on(node_id: str, f: query.Flag) -> str:

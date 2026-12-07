@@ -1,0 +1,11 @@
+[node] shop.pricing.rules.apply_pricing_rules (function, 11 lines)
+flag: orange (pricing-critical)
+does: Apply the segment floor, the region adjustment and rounding to a price.
+invariants: offer_price <= predicted_price (r-002, review)
+callers: 2, flagged: shop.api.routes.get_offer [red]
+mistakes (last 3):
+  - m-0001 2026-12-02 missed_caller, codex: get_offer was not updated; lesson L-01
+recent memories (last 3):
+  - 2026-12-03 [stated] region adjustment runs only when the flag is on
+tests: tests.pricing.test_rules.test_floor
+recent changes: 2026-12-04 by a claude session

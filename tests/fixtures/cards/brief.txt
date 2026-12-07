@@ -1,0 +1,1 @@
+[node] shop.pricing.rules.apply_pricing_rules flag=orange callers=2 mistakes=1 (brain.node_card for details)

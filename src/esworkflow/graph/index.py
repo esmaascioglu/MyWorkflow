@@ -394,10 +394,12 @@ class _Run:
                 (branch, rel_path),
             ).fetchall():
                 old[(r["source"], r["target"], r["type"], r["key"])] = dict(r)
+        inserted_ends: set[str] = set()
         for edge in new_edges:
             ident = (edge.source, edge.target, edge.type, edge.key)
             row = old.pop(ident, None)
             if row is None:
+                inserted_ends.update((edge.source, edge.target))
                 conn.execute(
                     "INSERT INTO edges(branch, source, target, type, key, path, line, "
                     "valid_from) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -417,10 +419,19 @@ class _Run:
                     "UPDATE edges SET path = ?, line = ? WHERE rowid = ?",
                     (edge.path, edge.line, row["rowid"]),
                 )
+        touched_ends: set[str] = set()
         for row in old.values():
             conn.execute(
                 "UPDATE edges SET valid_to = ? WHERE rowid = ?", (self.snapshot(), row["rowid"])
             )
+            touched_ends.update((row["source"], row["target"]))
+        touched_ends.update(inserted_ends)
+        # Cards show callers, callees and tests: an edge change makes both ends' cards stale.
+        ends = sorted(touched_ends)
+        for i in range(0, len(ends), 500):
+            chunk = ends[i : i + 500]
+            marks = ",".join("?" * len(chunk))
+            conn.execute(f"DELETE FROM card_cache WHERE node_id IN ({marks})", chunk)
 
 
 def full_index(ctx, *, session_id: str | None = None) -> IndexReport:
