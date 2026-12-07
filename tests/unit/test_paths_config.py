@@ -116,3 +116,19 @@ def test_src_layout_adds_source_root(tmp_path):
     cfg, messages = config.default_config(tmp_path, ["svc"])
     assert cfg.source_roots == ("svc/src", "svc")
     assert messages and "svc/src" in messages[0]
+
+
+def test_fast_layout_matches_git(sample_repo, tmp_path):
+    assert paths.fast_layout(sample_repo) is None  # no brain yet
+    (sample_repo / ".es").mkdir()
+    root, brain, branch = paths.fast_layout(sample_repo / "apps" / "shop")
+    assert root == real(sample_repo) == real(paths.worktree_root(sample_repo))
+    assert brain == paths.brain_dir(sample_repo)
+    assert branch == gitutil.current_branch(sample_repo) == "main"
+    git(sample_repo, "switch", "-q", "-c", "feature/x")
+    assert paths.fast_layout(sample_repo)[2] == "feature/x"
+    git(sample_repo, "switch", "-q", "--detach")
+    assert paths.fast_layout(sample_repo)[2] == "HEAD" == gitutil.current_branch(sample_repo)
+    wt = tmp_path / "wt"
+    git(sample_repo, "worktree", "add", "-q", "-b", "other", str(wt))
+    assert paths.fast_layout(wt) is None  # linked worktree: callers ask git

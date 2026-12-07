@@ -96,7 +96,7 @@ def rel_path(ctx, req: EditRequest) -> str | None:
 
 
 def _in_scope(ctx, rel: str) -> bool:
-    from esworkflow.graph.index import in_scope
+    from esworkflow.graph.scope import in_scope
 
     return in_scope(ctx, rel)
 

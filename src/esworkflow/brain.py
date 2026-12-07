@@ -33,15 +33,24 @@ class Ctx:
         self.conn.close()
 
 
-def open_ctx(cwd: Path, *, readonly: bool = False) -> Ctx:
+def open_ctx(cwd: Path, *, readonly: bool = False, fast: bool = False) -> Ctx:
+    """`fast=True` (hooks) reads the layout from the `.git` folder when it can, which saves
+    three git processes; any unusual layout falls back to git."""
     cwd = Path(cwd)
-    root = paths.worktree_root(cwd)
-    brain = paths.brain_dir(cwd)
+    layout = paths.fast_layout(cwd) if fast else None
+    if layout is not None:
+        root, brain, branch = layout
+    else:
+        root = paths.worktree_root(cwd)
+        brain = paths.brain_dir(cwd)
+        branch = None
     if not (brain / db.DB_NAME).exists() or not (brain / config_mod.CONFIG_NAME).exists():
         raise NoBrain(f"no brain found in {brain.parent}: run `es init` first")
     cfg = config_mod.load_file(brain / config_mod.CONFIG_NAME)
     conn = db.open_brain_db(brain, readonly=readonly)
-    return Ctx(root=root, brain=brain, branch=gitutil.current_branch(root), config=cfg, conn=conn)
+    if branch is None:
+        branch = gitutil.current_branch(root)
+    return Ctx(root=root, brain=brain, branch=branch, config=cfg, conn=conn)
 
 
 @dataclass

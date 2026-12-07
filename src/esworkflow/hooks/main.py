@@ -90,7 +90,7 @@ def run(argv: list[str], stdin: str) -> str | None:
         req = claude.edit_request(payload)
         if req is None:
             return None
-        ctx = open_ctx(req.cwd)
+        ctx = open_ctx(req.cwd, fast=True)
         try:
             gate = gates.pre_edit if event == "pre-edit" else gates.post_edit
             decision = gate(ctx, req)

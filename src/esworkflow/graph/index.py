@@ -17,6 +17,7 @@ from esworkflow import db, gitutil, globs
 from esworkflow.graph.builder import decode_source, module_id_for, parse_source
 from esworkflow.graph.model import UNRESOLVED_PREFIX, Edge, Node, ParsedFile
 from esworkflow.graph.resolve import resolve_full
+from esworkflow.graph.scope import in_scope  # noqa: F401 - re-exported
 from esworkflow.timeutil import utc_now
 
 
@@ -50,17 +51,6 @@ def file_hash(data: bytes) -> str:
 
 
 # ---- which files belong to the index ------------------------------------------------------
-
-
-def in_scope(ctx, rel_path: str) -> bool:
-    if not rel_path.endswith(".py"):
-        return False
-    if globs.match_any(rel_path, ctx.config.exclude):
-        return False
-    for scope in ctx.config.scope:
-        if scope == "." or rel_path == scope or rel_path.startswith(scope.rstrip("/") + "/"):
-            return True
-    return False
 
 
 def collect_files(ctx) -> list[str]:

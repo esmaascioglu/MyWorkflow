@@ -95,5 +95,35 @@ def find_brain(cwd: Path) -> Path | None:
     return None
 
 
+def fast_layout(cwd: Path) -> tuple[Path, Path, str] | None:
+    """(worktree root, brain folder, branch) without starting git, for the common case of a
+    plain repository whose `.git` is a folder next to `.es`. None for every other layout
+    (linked worktrees, submodules, missing brain): callers then ask git."""
+    try:
+        current = _real(Path(cwd))
+    except OSError:
+        return None
+    for folder in (current, *current.parents):
+        git_entry = folder / ".git"
+        if git_entry.is_file():
+            return None
+        if git_entry.is_dir():
+            brain = folder / BRAIN_NAME
+            if not brain.is_dir() or os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE"):
+                return None
+            try:
+                head = (git_entry / "HEAD").read_text(encoding="utf-8").strip()
+            except OSError:
+                return None
+            if head.startswith("ref: refs/heads/"):
+                branch = head[len("ref: refs/heads/") :]
+            elif head.startswith("ref: "):
+                return None
+            else:
+                branch = "HEAD"  # detached, as `git rev-parse --abbrev-ref HEAD` says
+            return folder, brain, branch
+    return None
+
+
 def brain_exists(cwd: Path) -> bool:
     return find_brain(cwd) is not None
