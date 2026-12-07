@@ -61,6 +61,15 @@ def repo_target(ctx, target: str) -> str:
     return target
 
 
+def print_skill_report(report) -> None:
+    for path in report.written:
+        click.echo(f"wrote {path}")
+    for path in report.unchanged:
+        click.echo(f"unchanged {path}")
+    for path in report.kept:
+        click.echo(f"kept {path}: not written by es, so it was not overwritten")
+
+
 def print_index_report(report, title: str = "index") -> None:
     click.echo(
         f"{title}: {report.files_seen} files seen, {report.files_parsed} parsed, "
@@ -467,12 +476,15 @@ def setup_claude_cmd() -> None:
     from esworkflow.adapters.claude_setup import SetupError, setup_claude
 
     ctx = open_brain()
+    from esworkflow.adapters.skills import install_skills
+
     try:
         written = setup_claude(ctx)
     except SetupError as exc:
         fail(str(exc))
     for path in written:
         click.echo(f"wrote {path}")
+    print_skill_report(install_skills(ctx, "claude"))
     click.echo("start Claude Code with the gates attached: es cc")
 
 

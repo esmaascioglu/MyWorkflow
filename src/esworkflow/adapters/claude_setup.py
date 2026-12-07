@@ -13,20 +13,9 @@ import shutil
 import sys
 from pathlib import Path
 
+from esworkflow.adapters.skills import instructions_text
+
 MATCHER = "Edit|Write|MultiEdit|NotebookEdit"
-
-INSTRUCTIONS = """\
-# EsWorkflow brain: standing instructions
-
-This repository has an EsWorkflow brain (a code graph, flags and hard rules).
-
-- Flags (red, orange, watch) and hard rules are set by the developer only. Do not try to change,
-  remove or work around them.
-- Do not edit files under `.es/`. The brain folder is managed by the `es` tool.
-- When a hook adds a node card or a note about flagged code to your context, read it before you
-  edit, and check the listed callers and tests after the edit.
-- A red flag stops the edit and asks the developer. Explain why the change is needed and wait.
-"""
 
 
 class SetupError(RuntimeError):
@@ -122,7 +111,7 @@ def setup_claude(ctx, hook_exe: Path | None = None, mcp_exe: Path | None = None)
     mcp_exe = mcp_exe or executable("es-mcp")
     _write(settings_path(ctx), json.dumps(settings(hook_exe), indent=2) + "\n")
     _write(mcp_config_path(ctx), json.dumps(mcp_config(mcp_exe), indent=2) + "\n")
-    _write(instructions_path(ctx), INSTRUCTIONS)
+    _write(instructions_path(ctx), instructions_text())
     return [settings_path(ctx), mcp_config_path(ctx), instructions_path(ctx)]
 
 

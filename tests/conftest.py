@@ -24,6 +24,14 @@ def git(repo: Path, *args: str) -> str:
     return result.stdout
 
 
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path_factory, monkeypatch):
+    """Skills are installed at user level: never touch the developer's real home folder."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
 @pytest.fixture
 def sample_repo(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
