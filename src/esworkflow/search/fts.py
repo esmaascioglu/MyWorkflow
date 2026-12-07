@@ -25,6 +25,7 @@ class Hit:
     score: float
     ref_id: str = ""
     text: str = ""
+    source: str = "fts"  # fts | vec | both (hybrid search)
 
 
 def _hash(text: str) -> str:
@@ -58,6 +59,27 @@ def query_terms(query: str) -> list[str]:
 
 def fts_query(query: str) -> str:
     return " OR ".join('"' + t.replace('"', '""') + '"' for t in query_terms(query))
+
+
+def search_chunks(ctx, query: str, limit: int = 30, kinds: list[str] | None = None) -> list[int]:
+    """Chunk ids ranked by bm25, best first (the keyword list of hybrid search)."""
+    match = fts_query(query)
+    if not match:
+        return []
+    sql = (
+        "SELECT c.id FROM fts_chunks JOIN chunks c ON c.id = fts_chunks.rowid "
+        "WHERE fts_chunks MATCH ? AND (c.branch = ? OR c.kind <> 'code')"
+    )
+    params: list = [match, ctx.branch]
+    if kinds:
+        sql += f" AND c.kind IN ({','.join('?' * len(kinds))})"
+        params += list(kinds)
+    sql += " ORDER BY bm25(fts_chunks) LIMIT ?"
+    params.append(limit)
+    try:
+        return [r[0] for r in ctx.conn.execute(sql, params).fetchall()]
+    except Exception:  # a malformed FTS query must never raise to the caller
+        return []
 
 
 def search(ctx, query: str, k: int = 8, kinds: list[str] | None = None) -> list[Hit]:

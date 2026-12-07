@@ -734,10 +734,10 @@ def mem() -> None:
 @click.option("--limit", default=10, show_default=True, type=click.IntRange(1, 100))
 def mem_search(text: str, limit: int) -> None:
     """Keyword search over notes, episodes, mistakes and vault notes."""
-    from esworkflow.search.fts import search
+    from esworkflow.search.hybrid import locate
 
     ctx = open_brain()
-    hits = search(ctx, text, k=limit, kinds=["note", "episode", "mistake"])
+    hits = locate(ctx, text, k=limit, kinds=["note", "claim", "episode", "mistake"])
     if not hits:
         click.echo("nothing found")
     for h in hits:

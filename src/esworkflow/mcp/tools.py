@@ -111,10 +111,10 @@ def _node_ids(result: dict) -> list[str]:
 
 
 def locate(ctx, session, query: str, k: int = 8) -> dict:
-    from esworkflow.search.fts import search
+    from esworkflow.search.hybrid import locate as hybrid_locate
 
     k = max(1, min(int(k), 25))
-    hits = search(ctx, query, k=k)
+    hits = hybrid_locate(ctx, query, k=k)
     return {
         "results": [
             {
@@ -123,7 +123,8 @@ def locate(ctx, session, query: str, k: int = 8) -> dict:
                 "path": h.path,
                 "line": h.start_line,
                 "summary": h.summary,
-                "score": round(h.score, 3),
+                "score": round(h.score, 5),
+                "source": h.source,
             }
             for h in hits
         ]

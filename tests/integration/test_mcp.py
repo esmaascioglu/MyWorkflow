@@ -38,7 +38,15 @@ def mcp_env(brain, monkeypatch):
 def test_locate_and_card(mcp_env):
     found = tools.call("locate", query="offer price floor", k=3)
     assert found["results"][0]["node_id"] in (APR, "shop.pricing.rules._segment_floor")
-    assert set(found["results"][0]) == {"node_id", "kind", "path", "line", "summary", "score"}
+    assert set(found["results"][0]) == {
+        "node_id",
+        "kind",
+        "path",
+        "line",
+        "summary",
+        "score",
+        "source",
+    }
     card = tools.call("node_card", target=APR)
     assert card["cards"][0]["text"].startswith(f"[node] {APR} (function")
     assert card["cards"][0]["tokens"] > 0
