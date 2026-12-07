@@ -118,3 +118,21 @@ def config_get(cwd: Path, key: str) -> str | None:
     if proc.returncode != 0:
         return None
     return proc.stdout.decode().strip() or None
+
+
+def default_branch(cwd: Path) -> str:
+    """The repository's default branch: origin's HEAD, else `main` or `master` when present,
+    else the current branch."""
+    proc = _run(cwd, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", check=False)
+    if proc.returncode == 0:
+        name = proc.stdout.decode().strip()
+        return name.split("/", 1)[1] if "/" in name else name
+    for name in ("main", "master"):
+        if (
+            _run(
+                cwd, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}", check=False
+            ).returncode
+            == 0
+        ):
+            return name
+    return current_branch(cwd)

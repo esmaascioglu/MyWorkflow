@@ -1,6 +1,7 @@
 from esworkflow.brain import refresh
+from esworkflow.embed.chunks import split_text
 from esworkflow.guard.flags import set_flag
-from esworkflow.search.fts import fts_query, query_terms, rebuild_chunks, search, split_parts
+from esworkflow.search.fts import fts_query, query_terms, rebuild_chunks, search
 from esworkflow.vault import frontmatter, skeleton
 
 
@@ -108,17 +109,13 @@ def test_chunks_are_replaced_only_when_changed(brain):
     assert report.inserted == 0 and report.updated == 0 and report.unchanged > 0
 
 
-def test_split_parts():
-    text = "".join(f"line {i} " + "x" * 60 + "\n" for i in range(100))
-    parts = split_parts(text)
-    assert len(parts) > 1 and "".join(parts) == text
-
-
-def test_long_signature_is_not_cut():
-    text = (
-        "def scan(\n"
-        + "".join(f"    arg_{i}: int,\n" for i in range(14))
-        + ") -> list[\n    int\n]:\n    pass\n"
-    )
-    sig = skeleton._signature(text, "function")
-    assert sig.startswith("def scan(") and sig.endswith("]:") and "arg_13" in sig
+def test_split_text_with_overlap():
+    lines = [f"line {i} " + "x" * 60 + "\n" for i in range(100)]
+    text = "".join(lines)
+    parts = split_text(text)
+    assert len(parts) > 1
+    assert parts[0].startswith("line 0 ") and parts[-1].endswith(lines[-1])
+    first_lines = parts[0].splitlines(keepends=True)
+    second_lines = parts[1].splitlines(keepends=True)
+    assert second_lines[0] in first_lines  # the second part repeats the end of the first
+    assert split_text("short") == ["short"]

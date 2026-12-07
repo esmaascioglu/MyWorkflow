@@ -139,10 +139,15 @@ def log_mistake(
 
 def _after_write(ctx, mistake_id, kind, what, fix, ids) -> None:
     from esworkflow.cards import cache
+    from esworkflow.embed.chunks import mistake_text
     from esworkflow.search import fts
     from esworkflow.vault import generated
 
-    text = f"{kind}: {what}" + (f" Fix: {fix}" if fix else "")
+    lesson = ctx.conn.execute(
+        "SELECT l.text FROM mistakes m JOIN lessons l ON l.id = m.lesson_id WHERE m.id = ?",
+        (mistake_id,),
+    ).fetchone()
+    text = mistake_text(kind, what, fix, lesson[0] if lesson else None)
     fts.upsert_chunk(ctx, "mistake", mistake_id, text, node_id=ids[0] if len(ids) == 1 else None)
     neighbours: list[str] = []
     for node_id in ids:

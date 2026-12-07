@@ -57,8 +57,8 @@ def write_episode(ctx, session) -> int:
         episode_id = ctx.conn.execute(
             "SELECT id FROM episodes WHERE session_id = ?", (session_id,)
         ).fetchone()[0]
+    from esworkflow.embed.chunks import episode_text
     from esworkflow.search import fts
 
-    text = f"{provider or 'session'} {session_id}: {summary}. Nodes: {', '.join(nodes)}"
-    fts.upsert_chunk(ctx, "episode", session_id, text)
+    fts.upsert_chunk(ctx, "episode", session_id, episode_text(summary))
     return episode_id

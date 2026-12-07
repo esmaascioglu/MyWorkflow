@@ -3,28 +3,16 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from esworkflow import db
 from esworkflow.tokens import tokens
 
-SPLIT_ABOVE = 800
-PART_SIZE = 600
 NOTE_BRANCH = ""  # notes are shared by all branches
 
 _WORD = re.compile(r"\w+", re.UNICODE)
 _CAMEL = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
-
-
-@dataclass
-class ChunkReport:
-    inserted: int = 0
-    updated: int = 0
-    unchanged: int = 0
-    deleted: int = 0
-    by_kind: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -43,109 +31,11 @@ def _hash(text: str) -> str:
     return "sha1:" + hashlib.sha1(text.encode("utf-8")).hexdigest()
 
 
-def split_parts(text: str) -> list[str]:
-    """Split text above SPLIT_ABOVE tokens into parts of about PART_SIZE tokens, on lines."""
-    if tokens(text) <= SPLIT_ABOVE:
-        return [text]
-    parts: list[str] = []
-    current: list[str] = []
-    size = 0
-    for line in text.splitlines(keepends=True):
-        n = tokens(line)
-        if current and size + n > PART_SIZE:
-            parts.append("".join(current))
-            current, size = [], 0
-        current.append(line)
-        size += n
-    if current:
-        parts.append("".join(current))
-    return parts
+def rebuild_chunks(ctx):
+    """Chunks of every kind (see `esworkflow.embed.chunks`)."""
+    from esworkflow.embed.chunks import rebuild_chunks as rebuild
 
-
-def rebuild_chunks(ctx) -> ChunkReport:
-    from esworkflow.vault import frontmatter, skeleton  # yaml: never on the hook path
-
-    conn = ctx.conn
-    report = ChunkReport()
-    wanted: dict[tuple[str, str, int, str], dict] = {}
-
-    for r in conn.execute(
-        "SELECT nv.node_id, nv.path, nv.text FROM node_versions nv JOIN nodes n "
-        "ON n.id = nv.node_id WHERE nv.branch = ? AND nv.valid_to IS NULL AND n.external = 0",
-        (ctx.branch,),
-    ):
-        text = f"{r['node_id']}\n{r['text']}"
-        for part, piece in enumerate(split_parts(text)):
-            wanted[("code", r["node_id"], part, ctx.branch)] = {
-                "node_id": r["node_id"],
-                "path": r["path"],
-                "text": piece,
-            }
-
-    vault = skeleton.vault_dir(ctx)
-    for r in conn.execute("SELECT doc_id, path, node_ids FROM docs"):
-        file = vault / r["path"]
-        if not file.is_file():
-            continue
-        body = frontmatter.body_of(file.read_text(encoding="utf-8", errors="replace"))
-        node_ids = json.loads(r["node_ids"] or "[]")
-        for part, piece in enumerate(split_parts(body)):
-            wanted[("note", r["doc_id"], part, NOTE_BRANCH)] = {
-                "node_id": node_ids[0] if len(node_ids) == 1 else None,
-                "path": r["path"],
-                "text": piece,
-            }
-
-    with db.transaction(conn):
-        existing = {
-            (r["kind"], r["ref_id"], r["part"], r["branch"]): (r["id"], r["content_hash"])
-            for r in conn.execute(
-                "SELECT id, kind, ref_id, part, branch, content_hash FROM chunks "
-                "WHERE kind IN ('code', 'note') AND (branch = ? OR branch = ?) "
-                "AND ref_id NOT LIKE 'n-%'",  # memory notes are managed by memory.notes
-                (ctx.branch, NOTE_BRANCH),
-            )
-        }
-        for key, item in wanted.items():
-            digest = _hash(item["text"])
-            old = existing.pop(key, None)
-            kind = key[0]
-            report.by_kind[kind] = report.by_kind.get(kind, 0) + 1
-            if old is None:
-                conn.execute(
-                    "INSERT INTO chunks(kind, ref_id, part, node_id, path, branch, content_hash, "
-                    "text, token_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        *key[:3],
-                        item["node_id"],
-                        item["path"],
-                        key[3],
-                        digest,
-                        item["text"],
-                        tokens(item["text"]),
-                    ),
-                )
-                report.inserted += 1
-            elif old[1] != digest:
-                conn.execute(
-                    "UPDATE chunks SET node_id = ?, path = ?, content_hash = ?, text = ?, "
-                    "token_count = ? WHERE id = ?",
-                    (
-                        item["node_id"],
-                        item["path"],
-                        digest,
-                        item["text"],
-                        tokens(item["text"]),
-                        old[0],
-                    ),
-                )
-                report.updated += 1
-            else:
-                report.unchanged += 1
-        for chunk_id, _ in existing.values():
-            conn.execute("DELETE FROM chunks WHERE id = ?", (chunk_id,))
-            report.deleted += 1
-    return report
+    return rebuild(ctx)
 
 
 def query_terms(query: str) -> list[str]:

@@ -74,3 +74,17 @@ def embed_server():
         yield server
     finally:
         server.stop()
+
+
+def use_fake_model(brain, server, key: str = "fake", active: bool = True, **extra) -> None:
+    """Point the brain at a fake embedding server (config file and the open context)."""
+    from esworkflow import config as config_mod
+
+    path = brain.repo / ".es" / "config.toml"
+    config_mod.set_value(path, f"embed.models.{key}", "base_url", server.url)
+    config_mod.set_value(path, f"embed.models.{key}", "model", f"{key}-model")
+    for name, value in extra.items():
+        config_mod.set_value(path, f"embed.models.{key}", name, value)
+    if active:
+        config_mod.set_value(path, "embed", "active", key)
+    brain.ctx.config = config_mod.load_file(path)
