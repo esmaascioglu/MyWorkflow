@@ -64,7 +64,10 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
     import dataclasses
     import time
 
+    from esworkflow.graph.export import export_graph
     from esworkflow.graph.index import full_index
+    from esworkflow.search.fts import rebuild_chunks
+    from esworkflow.vault.skeleton import write_skeleton
 
     cwd = Path(cwd)
     root = paths.worktree_root(cwd)
@@ -96,5 +99,45 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
         with db.transaction(conn):
             conn.execute("DELETE FROM files WHERE branch = ?", (ctx.branch,))
     report = full_index(ctx)
+    graph_stats = export_graph(ctx, graph_json_path(ctx))
     stages["graph"] = time.perf_counter() - t0
-    return InitResult(ctx=ctx, messages=messages, stages=stages, index_report=report)
+
+    t0 = time.perf_counter()
+    vault_report = write_skeleton(ctx)
+    stages["skeleton"] = time.perf_counter() - t0
+
+    t0 = time.perf_counter()
+    chunk_report = rebuild_chunks(ctx)
+    stages["chunks"] = time.perf_counter() - t0
+    return InitResult(
+        ctx=ctx,
+        messages=messages,
+        stages=stages,
+        index_report=report,
+        vault_report=vault_report,
+        chunk_report=chunk_report,
+        graph_stats=graph_stats,
+    )
+
+
+def graph_json_path(ctx: Ctx) -> Path:
+    return ctx.brain / "vault" / "_graph" / "graph.json"
+
+
+def refresh(ctx: Ctx, *, rebuild: bool = False):
+    """Library function behind `es index`: catch up with git, then refresh notes and chunks."""
+    from esworkflow.graph.export import export_graph
+    from esworkflow.graph.index import full_index, sync_with_git
+    from esworkflow.search.fts import rebuild_chunks
+    from esworkflow.vault.skeleton import write_skeleton
+
+    if rebuild:
+        with db.transaction(ctx.conn):
+            ctx.conn.execute("DELETE FROM files WHERE branch = ?", (ctx.branch,))
+        report = full_index(ctx)
+    else:
+        report = sync_with_git(ctx)
+    stats = export_graph(ctx, graph_json_path(ctx))
+    vault_report = write_skeleton(ctx)
+    chunk_report = rebuild_chunks(ctx)
+    return report, vault_report, chunk_report, stats

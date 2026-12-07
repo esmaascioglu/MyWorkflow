@@ -21,3 +21,8 @@ differently from what a sprint document says. One line each.
 - 2026-12-06 · step 6 · Globs (`exclude`, `deny_write`) use fnmatch semantics where `*` also matches `/`, plus `**/` for zero or more segments (`esworkflow/globs.py`). A broad match is the safe side for deny rules.
 - 2026-12-06 · step 6 · `esworkflow/brain.py` holds the `Ctx` object (worktree root, brain folder, branch, config, connection) and `init_brain()`, the library function behind `es init`.
 - 2026-12-06 · step 7 · `impact(None)` also reports nodes deleted since HEAD (distance 0, path and line from the HEAD version). Their former callers are not found, because their edges now point to `unresolved:` ids; `es check` and later the review cover that case.
+- 2026-12-06 · step 9 · Vault links name the file with its extension (`[[10-Components/shop.pricing.md|shop.pricing]]`), because Obsidian would read the part after a dot in a bare name as a file extension.
+- 2026-12-06 · step 9 · A component is a folder with Python files; its id is the package's module id (`shop.pricing`), or the folder name for top-level modules.
+- 2026-12-06 · step 9 · A skeleton note that is no longer selected (for example a symbol that fell out of the top 30) is deleted, but only when nobody edited it: it can be generated again. An edited note is kept with its registry row.
+- 2026-12-06 · step 9 · An existing note file without a registry row (written by a person) is treated like an edited note and never overwritten.
+- 2026-12-06 · step 9 · Note chunks are shared by all branches and stored with `branch = ''`, so the `UNIQUE (kind, ref_id, part, branch)` constraint works (NULLs never conflict). Search scores are `-bm25`, higher is better.
