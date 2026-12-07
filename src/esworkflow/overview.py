@@ -1,0 +1,152 @@
+"""Library functions behind `es status`, `es why` and `es history`."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from esworkflow.graph import query
+from esworkflow.graph.export import graph_counts
+from esworkflow.vault import skeleton
+
+
+def status(ctx) -> dict:
+    conn = ctx.conn
+    counts = graph_counts(ctx)
+    since = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    notes_total = edited = 0
+    vault = skeleton.vault_dir(ctx)
+    for r in conn.execute("SELECT path, generated_by, generated_hash FROM docs"):
+        notes_total += 1
+        file = vault / r["path"]
+        if file.is_file() and r["generated_hash"]:
+            digest = "sha1:" + hashlib.sha1(file.read_bytes()).hexdigest()
+            if digest != r["generated_hash"]:
+                edited += 1
+    chunks = {
+        r["kind"]: r["c"]
+        for r in conn.execute("SELECT kind, count(*) AS c FROM chunks GROUP BY kind")
+    }
+    return {
+        "root": str(ctx.root),
+        "brain": str(ctx.brain),
+        "scope": list(ctx.config.scope),
+        "source_roots": list(ctx.config.source_roots),
+        "branch": ctx.branch,
+        "snapshots": conn.execute(
+            "SELECT count(*) FROM snapshots WHERE branch = ?", (ctx.branch,)
+        ).fetchone()[0],
+        "files": conn.execute(
+            "SELECT count(*) FROM files WHERE branch = ?", (ctx.branch,)
+        ).fetchone()[0],
+        "syntax_errors": conn.execute(
+            "SELECT count(*) FROM files WHERE branch = ? AND error IS NOT NULL", (ctx.branch,)
+        ).fetchone()[0],
+        **counts,
+        "notes": notes_total,
+        "notes_skeleton": notes_total - edited,
+        "notes_edited": edited,
+        "chunks": chunks,
+        "flags": conn.execute("SELECT count(*) FROM flags").fetchone()[0],
+        "rules": conn.execute("SELECT count(*) FROM rules WHERE active = 1").fetchone()[0],
+        "hook_errors_7d": conn.execute(
+            "SELECT count(*) FROM hook_log WHERE error IS NOT NULL AND created_at >= ?",
+            (since,),
+        ).fetchone()[0],
+    }
+
+
+def note_for(ctx, node_id: str) -> Path | None:
+    row = ctx.conn.execute(
+        "SELECT d.path FROM docs d WHERE d.type = 'symbol' AND d.node_ids = ?",
+        (f'["{node_id}"]',),
+    ).fetchone()
+    if row is None:
+        return None
+    path = skeleton.vault_dir(ctx) / row["path"]
+    return path if path.exists() else None
+
+
+def describe(ctx, node_id: str) -> dict:
+    info = query.node(ctx, node_id)
+    if info is None:
+        raise query.UnknownTarget(node_id, query.suggest(ctx, node_id))
+    flag = query.effective_flag(ctx, node_id)
+    note = note_for(ctx, node_id)
+    return {
+        "id": node_id,
+        "kind": info["kind"],
+        "path": info["path"],
+        "start_line": info["start_line"],
+        "end_line": info["end_line"],
+        "doc": info["doc"],
+        "flag": flag.level if flag else None,
+        "flag_reason": flag.reason if flag else None,
+        "flag_on": flag.node_id if flag else None,
+        "callers": query.callers(ctx, node_id),
+        "callees": query.callees(ctx, node_id),
+        "unresolved_calls": [
+            t for t in query.callees(ctx, node_id, internal_only=False) if not query.is_internal(t)
+        ],
+        "tests": query.tests_for(ctx, node_id),
+        "note": str(note) if note else None,
+    }
+
+
+def history(ctx, target: str | None, limit: int = 20) -> dict:
+    conn = ctx.conn
+    if target is None:
+        rows = conn.execute(
+            "SELECT id, branch, commit_sha, dirty, kind, session_id, author, created_at "
+            "FROM snapshots WHERE branch = ? ORDER BY id DESC LIMIT ?",
+            (ctx.branch, limit),
+        ).fetchall()
+        return {"kind": "project", "snapshots": [dict(r) for r in rows]}
+
+    try:
+        kind, _ = query.resolve_target(ctx, target)
+    except query.UnknownTarget:  # a deleted node or file still has a history
+        kind = "file" if target.endswith(".py") else "node"
+    if kind == "file":
+        where, params = "nv.path = ?", (target,)
+    else:
+        where, params = "nv.node_id = ?", (target,)
+    rows = conn.execute(
+        "SELECT nv.node_id, nv.content_hash, nv.valid_from, nv.valid_to, nv.path "
+        f"FROM node_versions nv WHERE nv.branch = ? AND {where} ORDER BY nv.valid_from",
+        (ctx.branch, *params),
+    ).fetchall()
+    if not rows:
+        raise query.UnknownTarget(target, query.suggest(ctx, target))
+    snaps = {
+        r["id"]: dict(r)
+        for r in conn.execute("SELECT * FROM snapshots WHERE branch = ?", (ctx.branch,))
+    }
+    events = []
+    seen: set[str] = set()
+    for r in rows:
+        node_id = r["node_id"]
+        change = "modified" if node_id in seen else "added"
+        seen.add(node_id)
+        events.append(_event(snaps.get(r["valid_from"]), node_id, change, r["valid_from"]))
+    for r in rows:
+        later = any(o["node_id"] == r["node_id"] and o["valid_from"] == r["valid_to"] for o in rows)
+        if r["valid_to"] is not None and not later:
+            events.append(_event(snaps.get(r["valid_to"]), r["node_id"], "deleted", r["valid_to"]))
+    events.sort(key=lambda e: (e["snapshot_id"], e["node_id"]), reverse=True)
+    return {"kind": kind, "target": target, "events": events[:limit]}
+
+
+def _event(snap: dict | None, node_id: str, change: str, snap_id: int) -> dict:
+    snap = snap or {}
+    return {
+        "snapshot_id": snap_id,
+        "date": snap.get("created_at"),
+        "commit": snap.get("commit_sha"),
+        "dirty": bool(snap.get("dirty")),
+        "author": snap.get("author"),
+        "session": snap.get("session_id"),
+        "node_id": node_id,
+        "change": change,
+    }

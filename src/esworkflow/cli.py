@@ -1,14 +1,402 @@
-"""The `es` command line. A thin layer over the library."""
+"""The `es` command line. A thin layer: parse input, call the library, format output.
+
+Exit codes: 0 success, 1 a failed check, 2 usage errors (including "no brain here").
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from pathlib import Path
 
 import click
 
 from esworkflow import __version__
+
+EXIT_OK, EXIT_FAILED, EXIT_USAGE = 0, 1, 2
+
+
+def fail(message: str, code: int = EXIT_USAGE) -> None:
+    click.echo(f"es: {message}", err=True)
+    sys.exit(code)
+
+
+def open_brain(cwd: Path | None = None):
+    from esworkflow import gitutil, paths
+    from esworkflow.brain import NoBrain, open_ctx
+
+    cwd = cwd or Path.cwd()
+    try:
+        return open_ctx(cwd)
+    except gitutil.NotAGitRepo:
+        fail("not inside a git repository")
+    except NoBrain:
+        fail("no brain found for this repository: run `es init` first")
+    except paths.UnsupportedRepo as exc:
+        fail(str(exc))
+
+
+def repo_target(ctx, target: str) -> str:
+    """A target as the library expects it: a node id or a repo-relative file path.
+
+    A path that exists relative to the current directory is made repo-relative. A path that
+    matches the end of exactly one indexed file is expanded to it.
+    """
+    from esworkflow import paths
+    from esworkflow.graph import query
+
+    candidate = Path(target)
+    if candidate.suffix == ".py" or "/" in target or candidate.exists():
+        if candidate.exists():
+            try:
+                return paths.rel(candidate.resolve(), Path.cwd(), root=ctx.root)
+            except paths.OutsideRepo:
+                fail(f"{target} is outside the repository")
+        if query.nodes_in_file(ctx, target):
+            return target
+        matches = [p for p in query.file_paths(ctx) if p.endswith("/" + target.lstrip("./"))]
+        if len(matches) == 1:
+            return matches[0]
+    return target
+
+
+def print_index_report(report, title: str = "index") -> None:
+    click.echo(
+        f"{title}: {report.files_seen} files seen, {report.files_parsed} parsed, "
+        f"{report.cache_hits} from cache; nodes +{report.nodes_added} ~{report.nodes_modified} "
+        f"-{report.nodes_deleted}; {report.edges_total} edges "
+        f"({report.unresolved_edges} unresolved); {report.collisions} id collisions; "
+        f"{report.syntax_errors} syntax errors; {report.duration_ms:.0f} ms"
+    )
+    for path, error in sorted(report.errors.items()):
+        click.echo(f"  syntax error in {path}: {error}")
 
 
 @click.group(name="es")
 @click.version_option(__version__, prog_name="es", message="%(version)s")
 def cli() -> None:
     """EsWorkflow: a local brain for coding agents."""
+
+
+# ---- init, status, index -----------------------------------------------------------------
+
+
+@cli.command()
+@click.option("--scope", "scopes", multiple=True, help="Directory to index (repeatable).")
+@click.option("--force", is_flag=True, help="Re-parse every file (clears the parse cache).")
+def init(scopes: tuple[str, ...], force: bool) -> None:
+    """Create or refresh the brain of this repository."""
+    from esworkflow import gitutil, paths
+    from esworkflow.brain import init_brain
+
+    if sys.version_info < (3, 11):  # noqa: UP036 - preflight for unusual installs
+        fail("Python 3.11 or newer is needed")
+    if shutil.which("git") is None:
+        fail("git is not installed or not on PATH")
+    cwd = Path.cwd()
+    try:
+        root = gitutil.toplevel(cwd)
+    except gitutil.NotAGitRepo:
+        fail("not inside a git repository: run es init inside the repository to index")
+    for scope in scopes:
+        if not (root / scope).is_dir() and scope not in (".", ""):
+            fail(f"scope {scope} is not a directory under {root}")
+    try:
+        result = init_brain(cwd, list(scopes) or None, force=force)
+    except paths.UnsupportedRepo as exc:
+        fail(str(exc))
+    ctx = result.ctx
+    for message in result.messages:
+        click.echo(message)
+    click.echo(f"brain: {ctx.brain}")
+    click.echo(
+        f"scope: {', '.join(ctx.config.scope)}  source roots: {', '.join(ctx.config.source_roots)}"
+    )
+    print_index_report(result.index_report, "graph")
+    vr = result.vault_report
+    click.echo(
+        f"vault: {len(vr.written)} notes written, {len(vr.unchanged)} unchanged, "
+        f"{len(vr.kept_edited)} kept (edited), {len(vr.removed)} removed"
+    )
+    cr = result.chunk_report
+    kinds = ", ".join(f"{k} {v}" for k, v in sorted(cr.by_kind.items()))
+    click.echo(
+        f"chunks: {sum(cr.by_kind.values())} ({kinds}); "
+        f"{cr.inserted} new, {cr.updated} updated, {cr.deleted} removed"
+    )
+    click.echo(
+        "time: " + ", ".join(f"{name} {seconds:.2f}s" for name, seconds in result.stages.items())
+    )
+    click.echo("next: es status · es impact <file> · es flag <node> red --reason ... · es cc")
+    ctx.close()
+
+
+@cli.command()
+@click.option("--json", "as_json", is_flag=True)
+def status(as_json: bool) -> None:
+    """Counts of the graph, the vault and the guard."""
+    from esworkflow.overview import status as get_status
+
+    ctx = open_brain()
+    data = get_status(ctx)
+    ctx.close()
+    if as_json:
+        click.echo(json.dumps(data, indent=2))
+        return
+    click.echo(f"repository: {data['root']}")
+    click.echo(
+        f"scope: {', '.join(data['scope'])}  branch: {data['branch']}  "
+        f"snapshots: {data['snapshots']}  files: {data['files']}"
+    )
+    kinds = ", ".join(f"{k} {v}" for k, v in sorted(data["nodes_by_kind"].items()))
+    click.echo(f"nodes: {data['nodes']} ({kinds})")
+    types = ", ".join(f"{k} {v}" for k, v in sorted(data["edges_by_type"].items()))
+    click.echo(f"edges: {data['edges']} ({types})")
+    click.echo(
+        f"unresolved edges: {data['unresolved_edges']} "
+        f"({data['unresolved_calls']} calls)  syntax errors: {data['syntax_errors']}"
+    )
+    click.echo(
+        f"notes: {data['notes']} ({data['notes_skeleton']} skeleton, {data['notes_edited']} edited)"
+    )
+    chunks = ", ".join(f"{k} {v}" for k, v in sorted(data["chunks"].items())) or "none"
+    click.echo(f"chunks: {chunks}")
+    click.echo(
+        f"flags: {data['flags']}  rules: {data['rules']}  "
+        f"hook errors (7 days): {data['hook_errors_7d']}"
+    )
+
+
+@cli.command()
+@click.option("--rebuild", is_flag=True, help="Clear the parse cache and index everything.")
+def index(rebuild: bool) -> None:
+    """Catch up with the working tree, then refresh notes and chunks."""
+    from esworkflow.brain import refresh
+
+    ctx = open_brain()
+    report, vault_report, chunk_report, _ = refresh(ctx, rebuild=rebuild)
+    ctx.close()
+    print_index_report(report)
+    click.echo(
+        f"vault: {len(vault_report.written)} written, "
+        f"{len(vault_report.kept_edited)} kept (edited); "
+        f"chunks: {chunk_report.inserted} new, {chunk_report.updated} updated, "
+        f"{chunk_report.deleted} removed"
+    )
+
+
+# ---- impact, why, history ----------------------------------------------------------------
+
+
+@cli.command()
+@click.argument("target", required=False)
+@click.option("--hops", default=2, show_default=True, type=click.IntRange(0, 10))
+@click.option("--json", "as_json", is_flag=True)
+def impact(target: str | None, hops: int, as_json: bool) -> None:
+    """Blast radius of a file, a node, or (no target) the uncommitted changes."""
+    from dataclasses import asdict
+
+    from esworkflow.graph.impact import impact as compute
+    from esworkflow.graph.index import sync_with_git
+    from esworkflow.graph.query import UnknownTarget
+
+    ctx = open_brain()
+    sync_with_git(ctx)
+    try:
+        result = compute(ctx, [repo_target(ctx, target)] if target else None, hops=hops)
+    except UnknownTarget as exc:
+        fail(str(exc))
+    ctx.close()
+    if as_json:
+        click.echo(
+            json.dumps(
+                {
+                    "changed": result.changed,
+                    "unresolved_out": result.unresolved_out,
+                    "rows": [asdict(r) for r in result.rows],
+                },
+                indent=2,
+            )
+        )
+        return
+    if not result.rows:
+        click.echo("no changed nodes" if target is None else "nothing found")
+        return
+    for r in result.rows:
+        flag = f"[{r.flag}]" if r.flag else "[-]"
+        where = f"{r.path}:{r.start_line}" if r.path else ""
+        deleted = " (deleted)" if r.node_id in result.deleted else ""
+        click.echo(f"{flag:9} {r.distance}  {r.direction:7} {r.node_id}{deleted}  {where}")
+        if r.flag and r.reason:
+            on = f" (on {r.flagged_node})" if r.flagged_node != r.node_id else ""
+            click.echo(f"          {r.flag}: {r.reason}{on}")
+    if result.unresolved_out:
+        click.echo(
+            f"note: {result.unresolved_out} call(s) from the changed code could not be "
+            "resolved; the picture may be incomplete."
+        )
+
+
+@cli.command()
+@click.argument("target")
+def why(target: str) -> None:
+    """What a node is: kind, place, flag, callers, callees, tests, note."""
+    from esworkflow.graph import query
+    from esworkflow.overview import describe
+
+    ctx = open_brain()
+    target = repo_target(ctx, target)
+    try:
+        kind, ids = query.resolve_target(ctx, target)
+        infos = [describe(ctx, node_id) for node_id in ids]
+    except query.UnknownTarget as exc:
+        fail(str(exc))
+    ctx.close()
+    if kind == "node":
+        d = infos[0]
+        click.echo(f"{d['id']} ({d['kind']})")
+        click.echo(f"  where: {d['path']}:{d['start_line']}-{d['end_line']}")
+        if d["doc"]:
+            click.echo(f"  does: {d['doc']}")
+        if d["flag"]:
+            on = f" (set on {d['flag_on']})" if d["flag_on"] != d["id"] else ""
+            click.echo(f"  flag: {d['flag']}: {d['flag_reason']}{on}")
+        for label, key in (("callers", "callers"), ("callees", "callees"), ("tests", "tests")):
+            values = d[key]
+            click.echo(f"  {label} ({len(values)}): " + (", ".join(values) if values else "-"))
+        if d["unresolved_calls"]:
+            click.echo(f"  unresolved calls: {', '.join(d['unresolved_calls'])}")
+        if d["note"]:
+            click.echo(f"  note: {d['note']}")
+        return
+    click.echo(f"{target}: {len(infos)} nodes")
+    for d in infos:
+        flag = f" [{d['flag']}]" if d["flag"] else ""
+        click.echo(
+            f"- {d['id']} ({d['kind']}, line {d['start_line']}){flag}: "
+            f"{len(d['callers'])} callers, {len(d['callees'])} callees, "
+            f"{len(d['tests'])} tests" + (f" — {d['doc']}" if d["doc"] else "")
+        )
+
+
+@cli.command()
+@click.argument("target", required=False)
+@click.option("--limit", default=20, show_default=True, type=click.IntRange(1, 10000))
+def history(target: str | None, limit: int) -> None:
+    """Versions of a node or file, or the last snapshots of the project."""
+    from esworkflow.graph.query import UnknownTarget
+    from esworkflow.overview import history as get_history
+
+    ctx = open_brain()
+    try:
+        data = get_history(ctx, repo_target(ctx, target) if target else None, limit)
+    except UnknownTarget as exc:
+        fail(str(exc))
+    ctx.close()
+    if data["kind"] == "project":
+        for s in data["snapshots"]:
+            commit = (s["commit_sha"] or "-")[:10]
+            dirty = "+dirty" if s["dirty"] else ""
+            session = f" session {s['session_id']}" if s["session_id"] else ""
+            click.echo(
+                f"#{s['id']:<5} {s['created_at']}  {s['kind']:11} {commit}{dirty}"
+                f"{session}  {s['author'] or ''}"
+            )
+        return
+    for e in data["events"]:
+        commit = (e["commit"] or "-")[:10] + ("+dirty" if e["dirty"] else "")
+        session = f" session {e['session']}" if e["session"] else ""
+        author = (e["author"] or "").split("|")[0]
+        click.echo(
+            f"#{e['snapshot_id']:<5} {e['date']}  {e['change']:8} {e['node_id']}  "
+            f"{commit}{session}  {author}"
+        )
+
+
+# ---- flags and rules ---------------------------------------------------------------------
+
+
+@cli.command()
+@click.argument("node", required=False)
+@click.argument("level", required=False, type=click.Choice(["red", "orange", "watch", "none"]))
+@click.option("--reason", help="Why the node is flagged (required to set a flag).")
+def flag(node: str | None, level: str | None, reason: str | None) -> None:
+    """List flags, or set (red, orange, watch) or remove (none) the flag of a node."""
+    from esworkflow.graph.query import UnknownTarget
+    from esworkflow.guard import flags
+
+    ctx = open_brain()
+    if node is None:
+        rows = flags.list_flags(ctx)
+        if not rows:
+            click.echo("no flags")
+        for r in rows:
+            click.echo(f"[{r['level']}] {r['node_id']}: {r['reason']}  ({r['set_at']})")
+        return
+    if level is None:
+        fail("give a level: red, orange, watch, or none to remove the flag")
+    if level == "none":
+        removed = flags.remove_flag(ctx, node)
+        click.echo(f"removed the flag of {node}" if removed else f"{node} had no flag")
+        return
+    if not reason:
+        fail("a flag needs a reason: --reason TEXT")
+    try:
+        flags.set_flag(ctx, node, level, reason, "cli")
+    except UnknownTarget as exc:
+        fail(str(exc))
+    except flags.FlagError as exc:
+        fail(str(exc))
+    click.echo(f"[{level}] {node}: {reason}")
+
+
+@cli.group()
+def rule() -> None:
+    """Hard rules checked on every edit."""
+
+
+@rule.command("add")
+@click.option("--kind", "check_kind", type=click.Choice(["path"]), required=True)
+@click.option("--deny", "deny", multiple=True, required=True, help="Glob (repeatable).")
+@click.option("--text", required=True, help="The rule in one sentence.")
+@click.option("--severity", type=click.Choice(["block", "warn"]), default="block")
+def rule_add(check_kind: str, deny: tuple[str, ...], text: str, severity: str) -> None:
+    from esworkflow.guard import rules
+
+    ctx = open_brain()
+    try:
+        rule_id = rules.add_rule(ctx, text, check_kind, {"deny_write": list(deny)}, severity)
+    except rules.RuleError as exc:
+        fail(str(exc))
+    click.echo(f"{rule_id}: {text}")
+
+
+@rule.command("list")
+def rule_list() -> None:
+    from esworkflow.guard import rules
+
+    ctx = open_brain()
+    for r in rules.list_rules(ctx):
+        tags = [r["check_kind"], r["severity"]]
+        if r["built_in"]:
+            tags.append("built-in")
+        if not r["active"]:
+            tags.append("inactive")
+        click.echo(f"{r['id']}  {r['text']}  [{', '.join(tags)}]  {r['spec']}")
+
+
+@rule.command("remove")
+@click.argument("rule_id")
+def rule_remove(rule_id: str) -> None:
+    from esworkflow.guard import rules
+
+    ctx = open_brain()
+    try:
+        rules.remove_rule(ctx, rule_id)
+    except rules.RuleError as exc:
+        fail(str(exc))
+    click.echo(f"removed {rule_id}")
 
 
 def main() -> None:

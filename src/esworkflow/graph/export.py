@@ -99,3 +99,53 @@ def export_graph(ctx, out_path: Path) -> dict:
     }
     _write_json(Path(out_path).with_name("stats.json"), stats)
     return stats
+
+
+def graph_counts(ctx) -> dict:
+    """Node and edge counts of the current graph, with the same node set as `current_graph`."""
+    conn, branch = ctx.conn, ctx.branch
+    by_kind: Counter = Counter()
+    for r in conn.execute(
+        "SELECT n.kind, count(*) AS c FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
+        "WHERE nv.branch = ? AND nv.valid_to IS NULL GROUP BY n.kind",
+        (branch,),
+    ):
+        by_kind[r["kind"]] += r["c"]
+    external = 0
+    for r in conn.execute(
+        "SELECT n.kind, n.external, count(*) AS c FROM nodes n WHERE n.id IN ("
+        "  SELECT target FROM edges WHERE branch = ? AND valid_to IS NULL"
+        "  UNION SELECT source FROM edges WHERE branch = ? AND valid_to IS NULL"
+        ") AND n.id NOT IN ("
+        "  SELECT node_id FROM node_versions WHERE branch = ? AND valid_to IS NULL"
+        ") GROUP BY n.kind, n.external",
+        (branch, branch, branch),
+    ):
+        key = r["kind"] if r["kind"] == "unresolved" else f"external {r['kind']}"
+        by_kind[key] += r["c"]
+        external += r["c"] if r["external"] else 0
+    edges_by_type = Counter()
+    for r in conn.execute(
+        "SELECT type, count(*) AS c FROM edges WHERE branch = ? AND valid_to IS NULL GROUP BY type",
+        (branch,),
+    ):
+        edges_by_type[r["type"]] = r["c"]
+    unresolved_edges = conn.execute(
+        "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL "
+        "AND target LIKE 'unresolved:%'",
+        (branch,),
+    ).fetchone()[0]
+    unresolved_calls = conn.execute(
+        "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL AND type = 'calls' "
+        "AND target LIKE 'unresolved:%'",
+        (branch,),
+    ).fetchone()[0]
+    return {
+        "nodes": sum(by_kind.values()),
+        "nodes_by_kind": dict(by_kind),
+        "external_nodes": external,
+        "edges": sum(edges_by_type.values()),
+        "edges_by_type": dict(edges_by_type),
+        "unresolved_edges": unresolved_edges,
+        "unresolved_calls": unresolved_calls,
+    }
