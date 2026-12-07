@@ -54,6 +54,47 @@ def status(ctx) -> dict:
             "SELECT count(*) FROM hook_log WHERE error IS NOT NULL AND created_at >= ?",
             (since,),
         ).fetchone()[0],
+        **memory_status(ctx, since),
+    }
+
+
+def memory_status(ctx, since: str) -> dict:
+    conn = ctx.conn
+    sessions_by_provider = {
+        r["provider"]: r["c"]
+        for r in conn.execute(
+            "SELECT provider, count(*) AS c FROM sessions WHERE last_seen_at >= ? "
+            "GROUP BY provider ORDER BY provider",
+            (since,),
+        )
+    }
+    reviews = conn.execute(
+        "SELECT count(*) AS total, count(submitted_at) AS submitted FROM reviews"
+    ).fetchone()
+    lessons = {
+        r["status"]: r["c"]
+        for r in conn.execute("SELECT status, count(*) AS c FROM lessons GROUP BY status")
+    }
+    cards = conn.execute(
+        "SELECT coalesce(sum(cards), 0) AS cards, coalesce(sum(cache_hits), 0) AS hits, "
+        "coalesce(sum(cache_misses), 0) AS misses, coalesce(sum(tokens_added), 0) AS tokens "
+        "FROM hook_log WHERE created_at >= ?",
+        (since,),
+    ).fetchone()
+    looked_up = cards["hits"] + cards["misses"]
+    return {
+        "sessions_7d": sessions_by_provider,
+        "reviews": reviews["total"],
+        "reviews_submitted": reviews["submitted"],
+        "mistakes": conn.execute("SELECT count(*) FROM mistakes").fetchone()[0],
+        "notes_memory": conn.execute(
+            "SELECT count(*) FROM notes WHERE status = 'active'"
+        ).fetchone()[0],
+        "lessons": lessons,
+        "cards_sent_7d": cards["cards"],
+        "card_tokens_7d": cards["tokens"],
+        "card_cache_hit_rate_7d": round(cards["hits"] / looked_up, 3) if looked_up else None,
+        "handoffs": conn.execute("SELECT count(*) FROM handoffs").fetchone()[0],
     }
 
 

@@ -238,3 +238,24 @@ def mechanical_handoff(ctx, session, last_message: str | None) -> int:
         "resume_cmd": RESUME_CMD,
     }
     return _insert(ctx, session, values, mechanical=True)
+
+
+def handoff_text(h: Handoff) -> str:
+    lines = [
+        f"handoff #{h.id} from {h.provider or 'unknown'} session {h.session_id or '-'} "
+        f"on branch {h.branch or '?'} at {h.created_at}"
+        + (" (written by es: the agent wrote none)" if h.mechanical else ""),
+        f"goal: {h.goal}",
+    ]
+    for name, value in (
+        ("done", "; ".join(h.done)),
+        ("in progress", h.in_progress),
+        ("next", "; ".join(h.next)),
+        ("decisions", "; ".join(h.decisions)),
+        ("open questions", "; ".join(h.open_questions)),
+        ("resume", h.resume_cmd),
+        ("changed nodes", ", ".join(h.nodes)),
+    ):
+        if value:
+            lines.append(f"{name}: {value}")
+    return "\n".join(lines)

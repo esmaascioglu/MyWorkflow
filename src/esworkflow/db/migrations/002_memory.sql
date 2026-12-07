@@ -2,6 +2,7 @@
 -- card cache and MCP tool log.
 
 ALTER TABLE sessions ADD COLUMN last_message TEXT;   -- last assistant message, from the stop hook
+ALTER TABLE hook_log ADD COLUMN cache_misses INTEGER NOT NULL DEFAULT 0;
 
 CREATE TABLE approvals (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

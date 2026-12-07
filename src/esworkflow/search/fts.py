@@ -36,6 +36,7 @@ class Hit:
     summary: str | None
     score: float
     ref_id: str = ""
+    text: str = ""
 
 
 def _hash(text: str) -> str:
@@ -174,7 +175,7 @@ def search(ctx, query: str, k: int = 8, kinds: list[str] | None = None) -> list[
     if not match:
         return []
     sql = (
-        "SELECT c.kind, c.ref_id, c.node_id, c.path, bm25(fts_chunks) AS rank "
+        "SELECT c.kind, c.ref_id, c.node_id, c.path, c.text, bm25(fts_chunks) AS rank "
         "FROM fts_chunks JOIN chunks c ON c.id = fts_chunks.rowid "
         "WHERE fts_chunks MATCH ? AND (c.branch = ? OR c.kind <> 'code')"
     )
@@ -203,6 +204,7 @@ def search(ctx, query: str, k: int = 8, kinds: list[str] | None = None) -> list[
             summary=None,
             score=score,
             ref_id=r["ref_id"],
+            text=r["text"],
         )
     hits = sorted(best.values(), key=lambda h: (-h.score, h.node_id or h.ref_id))[:k]
     for hit in hits:
@@ -218,7 +220,9 @@ def search(ctx, query: str, k: int = 8, kinds: list[str] | None = None) -> list[
             row = ctx.conn.execute(
                 "SELECT summary FROM docs WHERE doc_id = ?", (hit.ref_id,)
             ).fetchone()
-            hit.summary = row["summary"] if row else None
+            hit.summary = row["summary"] if row and row["summary"] else None
+            if hit.summary is None:  # memory records: a short excerpt of the record
+                hit.summary = " ".join(hit.text.split())[:160] or None
     return hits
 
 

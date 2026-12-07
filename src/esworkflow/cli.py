@@ -175,6 +175,20 @@ def status(as_json: bool) -> None:
         f"flags: {data['flags']}  rules: {data['rules']}  "
         f"hook errors (7 days): {data['hook_errors_7d']}"
     )
+    sessions = ", ".join(f"{k} {v}" for k, v in data["sessions_7d"].items()) or "none"
+    click.echo(
+        f"sessions (7 days): {sessions}  reviews: {data['reviews_submitted']} submitted "
+        f"of {data['reviews']}  handoffs: {data['handoffs']}"
+    )
+    lessons = ", ".join(f"{k} {v}" for k, v in sorted(data["lessons"].items())) or "none"
+    click.echo(
+        f"memory: {data['notes_memory']} notes, {data['mistakes']} mistakes, lessons: {lessons}"
+    )
+    rate = data["card_cache_hit_rate_7d"]
+    click.echo(
+        f"cards (7 days): {data['cards_sent_7d']} sent, {data['card_tokens_7d']} tokens, "
+        f"cache hit rate {'-' if rate is None else f'{rate:.0%}'}"
+    )
 
 
 @cli.command()
@@ -366,16 +380,38 @@ def rule() -> None:
 
 
 @rule.command("add")
-@click.option("--kind", "check_kind", type=click.Choice(["path"]), required=True)
-@click.option("--deny", "deny", multiple=True, required=True, help="Glob (repeatable).")
+@click.option("--kind", "check_kind", type=click.Choice(["path", "review"]), required=True)
+@click.option("--deny", "deny", multiple=True, help="Path rule: glob (repeatable).")
+@click.option("--node", "nodes", multiple=True, help="Review rule: node id (repeatable).")
 @click.option("--text", required=True, help="The rule in one sentence.")
-@click.option("--severity", type=click.Choice(["block", "warn"]), default="block")
-def rule_add(check_kind: str, deny: tuple[str, ...], text: str, severity: str) -> None:
+@click.option("--severity", type=click.Choice(["block", "warn"]), default=None)
+def rule_add(
+    check_kind: str,
+    deny: tuple[str, ...],
+    nodes: tuple[str, ...],
+    text: str,
+    severity: str | None,
+) -> None:
+    """Add a path rule (--deny GLOB) or a review invariant (--node ID)."""
+    from esworkflow.graph import query
     from esworkflow.guard import rules
 
     ctx = open_brain()
+    if check_kind == "path":
+        if not deny or nodes:
+            fail("a path rule takes --deny GLOB (and no --node)")
+        spec = {"deny_write": list(deny)}
+    else:
+        if not nodes or deny:
+            fail("a review rule takes --node ID (and no --deny)")
+        unknown = [n for n in nodes if query.node(ctx, n) is None]
+        if unknown:
+            fail(f"unknown node ids: {', '.join(unknown)}")
+        spec = {"nodes": list(nodes)}
     try:
-        rule_id = rules.add_rule(ctx, text, check_kind, {"deny_write": list(deny)}, severity)
+        rule_id = rules.add_rule(
+            ctx, text, check_kind, spec, severity or ("block" if check_kind == "path" else "warn")
+        )
     except rules.RuleError as exc:
         fail(str(exc))
     click.echo(f"{rule_id}: {text}")
@@ -457,9 +493,191 @@ def check(
             click.echo(f"[{item.status:4}] {item.name}")
             for detail in item.details:
                 click.echo(f"       {detail}")
+        for mistake_id in report.logged:
+            click.echo(f"logged {mistake_id} for the session that touched these nodes")
         if report.failed:
             click.echo("es check failed", err=True)
     sys.exit(report.exit_code)
+
+
+# ---- memory ------------------------------------------------------------------------------
+
+
+@cli.command()
+@click.option("--json", "as_json", is_flag=True)
+def handoff(as_json: bool) -> None:
+    """Print the newest handoff."""
+    from esworkflow.memory.handoff import handoff_text, latest
+
+    ctx = open_brain()
+    h = latest(ctx)
+    if h is None:
+        click.echo("no handoff yet" if not as_json else "null")
+        return
+    if as_json:
+        click.echo(json.dumps(h.as_dict(), indent=2))
+        return
+    click.echo(handoff_text(h))
+
+
+@cli.group()
+def note() -> None:
+    """Notes: durable facts about the code."""
+
+
+@note.command("add")
+@click.argument("text")
+@click.option("--node", "nodes", multiple=True, help="Node id (repeatable).")
+def note_add_cmd(text: str, nodes: tuple[str, ...]) -> None:
+    """A fact from the developer (kind stated)."""
+    from esworkflow.memory import MemoryInputError
+    from esworkflow.memory.notes import add_note
+
+    ctx = open_brain()
+    try:
+        note_id = add_note(ctx, text, "stated", list(nodes), session=None, source="developer")
+    except MemoryInputError as exc:
+        fail(str(exc))
+    click.echo(f"{note_id}: {text}")
+
+
+@cli.group()
+def mistake() -> None:
+    """Mistakes found by people, CI or agents."""
+
+
+@mistake.command("add")
+@click.option(
+    "--kind",
+    required=True,
+    type=click.Choice(
+        [
+            "missed_caller",
+            "broke_invariant",
+            "wrong_assumption",
+            "skipped_test",
+            "scope_creep",
+            "other",
+        ]
+    ),
+)
+@click.option("--what", required=True)
+@click.option("--fix", default="")
+@click.option("--node", "nodes", multiple=True, help="Node id (repeatable).")
+@click.option("--severity", type=click.Choice(["low", "medium", "high"]), default="medium")
+@click.option(
+    "--detected-by", "detected_by", type=click.Choice(["user", "reviewer", "ci"]), default="user"
+)
+@click.option(
+    "--provider",
+    type=click.Choice(["claude", "codex"]),
+    default=None,
+    help="The agent that made the mistake, when known.",
+)
+def mistake_add(kind, what, fix, nodes, severity, detected_by, provider) -> None:
+    """Log a mistake that a person or CI found (an escaped mistake)."""
+    from esworkflow.memory import MemoryInputError
+    from esworkflow.memory.mistakes import log_mistake
+
+    ctx = open_brain()
+    try:
+        r = log_mistake(
+            ctx,
+            kind,
+            what,
+            fix,
+            list(nodes),
+            severity,
+            detected_by=detected_by,
+            session=None,
+            provider=provider,
+        )
+    except MemoryInputError as exc:
+        fail(str(exc))
+    click.echo(f"{r.id}: lesson {r.lesson_id} (seen {r.lesson_count}, {r.lesson_status})")
+
+
+@mistake.command("list")
+@click.option("--limit", default=20, show_default=True, type=click.IntRange(1, 1000))
+def mistake_list(limit: int) -> None:
+    from esworkflow.memory.mistakes import list_mistakes
+
+    ctx = open_brain()
+    rows = list_mistakes(ctx, limit)
+    if not rows:
+        click.echo("no mistakes")
+    for m in rows:
+        nodes = f" [{', '.join(m.node_ids)}]" if m.node_ids else ""
+        click.echo(
+            f"{m.id} {m.created_at[:10]} {m.kind} ({m.severity}, by {m.detected_by}, "
+            f"{m.provider or '-'}) {m.what}{nodes} lesson {m.lesson_id}"
+        )
+
+
+@cli.group()
+def lesson() -> None:
+    """Lessons: repeated mistakes; accept one to turn it into a review rule."""
+
+
+@lesson.command("list")
+def lesson_list() -> None:
+    from esworkflow.memory.lessons import list_lessons
+
+    ctx = open_brain()
+    rows = list_lessons(ctx)
+    if not rows:
+        click.echo("no lessons")
+    for les in rows:
+        extra = f" -> {les.promoted_to}" if les.promoted_to else ""
+        click.echo(f"{les.id} [{les.status}] {les.kind} seen {les.count}: {les.text}{extra}")
+
+
+@lesson.command("accept")
+@click.argument("lesson_id")
+def lesson_accept(lesson_id: str) -> None:
+    from esworkflow.memory import MemoryInputError
+    from esworkflow.memory.lessons import accept
+
+    ctx = open_brain()
+    try:
+        rule_id = accept(ctx, lesson_id)
+    except MemoryInputError as exc:
+        fail(str(exc))
+    click.echo(f"accepted {lesson_id}: rule {rule_id}")
+
+
+@lesson.command("reject")
+@click.argument("lesson_id")
+def lesson_reject(lesson_id: str) -> None:
+    from esworkflow.memory import MemoryInputError
+    from esworkflow.memory.lessons import reject
+
+    ctx = open_brain()
+    try:
+        reject(ctx, lesson_id)
+    except MemoryInputError as exc:
+        fail(str(exc))
+    click.echo(f"rejected {lesson_id}")
+
+
+@cli.group()
+def mem() -> None:
+    """Search the shared memory."""
+
+
+@mem.command("search")
+@click.argument("text")
+@click.option("--limit", default=10, show_default=True, type=click.IntRange(1, 100))
+def mem_search(text: str, limit: int) -> None:
+    """Keyword search over notes, episodes, mistakes and vault notes."""
+    from esworkflow.search.fts import search
+
+    ctx = open_brain()
+    hits = search(ctx, text, k=limit, kinds=["note", "episode", "mistake"])
+    if not hits:
+        click.echo("nothing found")
+    for h in hits:
+        click.echo(f"[{h.kind}] {h.ref_id}: {h.summary or ''}")
 
 
 # ---- Claude Code -------------------------------------------------------------------------

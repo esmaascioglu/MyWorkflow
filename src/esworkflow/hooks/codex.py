@@ -176,6 +176,7 @@ def combine(decisions: list[GateDecision]) -> GateDecision:
         node_ids,
         cards=sum(d.cards for d in decisions),
         cache_hits=sum(d.cache_hits for d in decisions),
+        cache_misses=sum(d.cache_misses for d in decisions),
     )
 
 

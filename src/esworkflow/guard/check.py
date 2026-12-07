@@ -25,6 +25,7 @@ class CheckItem:
     name: str
     status: str  # ok | fail | warn | info
     details: list[str] = field(default_factory=list)
+    nodes: list[str] = field(default_factory=list)  # nodes behind a failure
 
 
 @dataclass
@@ -33,6 +34,7 @@ class CheckReport:
     files: list[str]
     changed_nodes: list[str]
     strict: bool = False
+    logged: list[str] = field(default_factory=list)  # mistakes logged for sessions
 
     @property
     def failed(self) -> bool:
@@ -110,6 +112,7 @@ def run_check(
         if hit is not None:
             rule_item.status = FAIL
             rule_item.details.append(f"{rel_path}: {hit.message}")
+            rule_item.nodes += [n["id"] for n in query.nodes_in_file(ctx, rel_path)]
     items.append(rule_item)
 
     changed, broken = _changed_nodes(ctx, files, staged)
@@ -122,12 +125,14 @@ def run_check(
             own = query.effective_flag(ctx, node_id, flags)
             if own and own.level == "red":
                 red_item.details.append(f"{node_id} is red: {own.reason}")
+                red_item.nodes.append(node_id)
                 continue
             neighbours = [*query.callers(ctx, node_id), *query.callees(ctx, node_id)]
             for other in neighbours:
                 f = query.effective_flag(ctx, other, flags)
                 if f and f.level == "red":
                     red_item.details.append(f"{node_id} touches red-flagged {other}: {f.reason}")
+                    red_item.nodes.append(node_id)
                     break
     if red_item.details:
         red_item.status = FAIL if strict else WARN
@@ -136,7 +141,53 @@ def run_check(
     syntax_item = CheckItem("syntax", WARN if broken else OK, broken)
     items.append(syntax_item)
     items.append(fresh)
-    return CheckReport(items=items, files=files, changed_nodes=changed, strict=strict)
+    report = CheckReport(items=items, files=files, changed_nodes=changed, strict=strict)
+    if staged and report.failed:
+        report.logged = log_for_sessions(ctx, report)
+    return report
+
+
+def log_for_sessions(ctx, report: CheckReport) -> list[str]:
+    """A blocking failure at commit time is a mistake of the sessions that touched the same
+    nodes in the last 24 hours (`detected_by = 'check'`)."""
+    from datetime import UTC, datetime, timedelta
+
+    from esworkflow.memory import mistakes
+
+    since = (datetime.now(UTC) - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    logged: list[str] = []
+    for item in report.items:
+        if item.status != FAIL or not item.nodes:
+            continue
+        nodes = list(dict.fromkeys(item.nodes))
+        marks = ",".join("?" * len(nodes))
+        rows = ctx.conn.execute(
+            f"SELECT sc.session_id, s.provider, group_concat(DISTINCT sc.node_id) AS nodes "
+            f"FROM session_changes sc JOIN sessions s ON s.id = sc.session_id "
+            f"WHERE sc.created_at >= ? AND sc.node_id IN ({marks}) GROUP BY sc.session_id",
+            (since, *nodes),
+        ).fetchall()
+        what = f"es check --staged failed ({item.name}): {item.details[0]}"[: mistakes.MAX_CHARS]
+        for r in rows:
+            exists = ctx.conn.execute(
+                "SELECT 1 FROM mistakes WHERE session_id = ? AND what = ?", (r["session_id"], what)
+            ).fetchone()
+            if exists:
+                continue
+            known = query.current_ids(ctx, r["nodes"].split(","))
+            result = mistakes.log_mistake(
+                ctx,
+                "other",
+                what,
+                "",
+                sorted(known),
+                "medium",
+                detected_by="check",
+                session=r["session_id"],
+                provider=r["provider"],
+            )
+            logged.append(result.id)
+    return logged
 
 
 # ---- pre-commit hook ---------------------------------------------------------------------

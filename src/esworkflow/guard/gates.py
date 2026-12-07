@@ -38,6 +38,7 @@ class GateDecision:
     node_ids: list[str] = field(default_factory=list)
     cards: int = 0
     cache_hits: int = 0
+    cache_misses: int = 0
 
 
 # ---- shared helpers ----------------------------------------------------------------------
@@ -66,7 +67,8 @@ def log_hook(
         label = "none" if decision.action == "allow" and not context else decision.action
     ctx.conn.execute(
         "INSERT INTO hook_log(session_id, provider, event, node_ids, decision, tokens_added, "
-        "cards, cache_hits, ms, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "cards, cache_hits, cache_misses, ms, error, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             session_id,
             provider,
@@ -76,6 +78,7 @@ def log_hook(
             tokens(context) if context else 0,
             decision.cards if decision else 0,
             decision.cache_hits if decision else 0,
+            decision.cache_misses if decision else 0,
             ms,
             error,
             utc_now(),
@@ -217,6 +220,7 @@ def _pre_edit(ctx, req: EditRequest, approved: set[str]) -> GateDecision:
         touched,
         cards=len(cardset.cards),
         cache_hits=cardset.cache_hits,
+        cache_misses=cardset.cache_misses,
     )
 
 
