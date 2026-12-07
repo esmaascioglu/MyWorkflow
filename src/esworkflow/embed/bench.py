@@ -129,16 +129,25 @@ def _rows(ctx, kinds: tuple[str, ...]) -> list:
 
 
 def _embed_into(ctx, key: str, client, table: str, rows, result: ModelResult) -> None:
+    from esworkflow.embed import models
+
+    ckey = models.cache_key(ctx, key)
     misses = []
     with db.transaction(ctx.conn):
         for row in rows:
             hit = ctx.conn.execute(
                 "SELECT embedding FROM embed_cache WHERE content_hash = ? AND model_key = ?",
-                (row["content_hash"], key),
+                (row["content_hash"], ckey),
             ).fetchone()
             if hit is not None and len(pipeline.unpack(hit[0])) == result.dim:
                 store.upsert(
-                    ctx.conn, table, row["id"], pipeline.unpack(hit[0]), "code", ctx.branch, ""
+                    ctx.conn,
+                    table,
+                    row["id"],
+                    pipeline.unpack(hit[0]),
+                    row["kind"],
+                    row["branch"],
+                    "",
                 )
                 result.cache_hits += 1
             else:
@@ -157,7 +166,7 @@ def _embed_into(ctx, key: str, client, table: str, rows, result: ModelResult) ->
                     "created_at) VALUES (?, ?, ?, ?)",
                     (
                         row["content_hash"],
-                        key,
+                        ckey,
                         pipeline.pack(vector),
                         datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     ),
@@ -221,7 +230,7 @@ def run_bench(
             vec_ms, hyb_ms = [], []
             for q, keyword in zip(queries, keyword_lists, strict=True):
                 started = time.perf_counter()
-                qvec = client.embed([q["query"]])[0]
+                qvec = client.embed([q["query"]], as_query=True)[0]
                 hits: list[tuple[float, int]] = []
                 for kind in kinds:
                     hits += [

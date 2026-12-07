@@ -92,3 +92,19 @@ class _no_calls:
 
     def probe(self):
         raise AssertionError("no probe needed")
+
+
+def test_changing_the_prefix_does_not_reuse_old_vectors(brain, embed_server):
+    from esworkflow import config as config_mod
+
+    use_fake_model(brain, embed_server)
+    pipeline.embed_pending(brain.ctx)
+    first = models.cache_key(brain.ctx, "fake")
+    path = brain.repo / ".es/config.toml"
+    config_mod.set_value(path, "embed.models.fake", "document_prefix", "text: ")
+    brain.ctx.config = config_mod.load_file(path)
+    assert models.cache_key(brain.ctx, "fake") != first
+    brain.db.execute("DELETE FROM chunk_vectors")
+    report = pipeline.embed_pending(brain.ctx)
+    assert report.cache_hits == 0 and report.embedded > 0
+    assert all(t.startswith("text: ") for t in embed_server.inputs[-report.embedded :])

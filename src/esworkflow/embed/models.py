@@ -33,6 +33,16 @@ def model_config(ctx, key: str) -> dict:
     return cfg
 
 
+def cache_key(ctx, key: str) -> str:
+    """The `embed_cache.model_key` of a model: its config key plus a fingerprint of the server
+    model name and the document prefix, so changing either never reuses old vectors."""
+    import hashlib
+
+    cfg = model_config(ctx, key)
+    raw = f"{cfg['model']}\n{cfg.get('document_prefix') or ''}"
+    return f"{key}#{hashlib.sha1(raw.encode('utf-8')).hexdigest()[:10]}"
+
+
 def client_for(ctx, key: str):
     from esworkflow.embed.client import EmbedClient
 

@@ -133,13 +133,13 @@ def remove_orphans(ctx, model: models.Model) -> int:
     return len(ids)
 
 
-def _store(ctx, model: models.Model, row, vector: list[float], cache: bool) -> None:
+def _store(ctx, model: models.Model, row, vector: list[float], cache_key: str | None) -> None:
     conn = ctx.conn
-    if cache:
+    if cache_key:
         conn.execute(
             "INSERT OR IGNORE INTO embed_cache(content_hash, model_key, embedding, created_at) "
             "VALUES (?, ?, ?, ?)",
-            (row["content_hash"], model.key, pack(vector), utc_now()),
+            (row["content_hash"], cache_key, pack(vector), utc_now()),
         )
     store.upsert(
         conn,
@@ -249,6 +249,7 @@ def _embed_model(
         report.seconds = time.perf_counter() - started
         return report
 
+    ckey = models.cache_key(ctx, key)
     report.removed = remove_orphans(ctx, model)
     rows = [r for r in pending_rows(ctx, key, chunk_ids, kinds) if allowed(cfg, r)]
     report.seen = len(rows)
@@ -260,7 +261,7 @@ def _embed_model(
         for row in rows:
             hit = ctx.conn.execute(
                 "SELECT embedding FROM embed_cache WHERE content_hash = ? AND model_key = ?",
-                (row["content_hash"], key),
+                (row["content_hash"], ckey),
             ).fetchone()
             if hit is None:
                 misses.append(row)
@@ -269,7 +270,7 @@ def _embed_model(
             if len(vector) != model.dim:
                 misses.append(row)
                 continue
-            _store(ctx, model, row, vector, cache=False)
+            _store(ctx, model, row, vector, None)
             report.cache_hits += 1
 
     batch = max(1, ctx.config.embed_batch_size)
@@ -285,7 +286,7 @@ def _embed_model(
             break
         with db.transaction(ctx.conn):
             for row, vector in zip(part, vectors, strict=True):
-                _store(ctx, model, row, vector, cache=True)
+                _store(ctx, model, row, vector, ckey)
         report.embedded += len(part)
         if progress is not None:
             progress(report.cache_hits + report.embedded, len(rows))

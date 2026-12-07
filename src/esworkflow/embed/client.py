@@ -53,6 +53,10 @@ class EmbedClient:
             raise EmbedError("the model has no model name")
         self.url = base_url + "/embeddings"
         self.model = str(model_cfg["model"])
+        # Many embedding models expect a task prefix, different for queries and documents
+        # (EmbeddingGemma: "task: search result | query: " and "title: none | text: ").
+        self.query_prefix = str(model_cfg.get("query_prefix") or "")
+        self.document_prefix = str(model_cfg.get("document_prefix") or "")
         self.kind = str(model_cfg.get("kind") or "local")
         self.batch_size = max(1, int(batch_size))
         self.timeout = float(timeout)
@@ -69,10 +73,12 @@ class EmbedClient:
             self.headers["Authorization"] = f"Bearer {key}"
         self.requests = 0
 
-    def embed(self, texts: list[str]) -> list[list[float]]:
+    def embed(self, texts: list[str], *, as_query: bool = False) -> list[list[float]]:
+        """Vectors for documents (chunks), or for search queries with `as_query`."""
+        prefix = self.query_prefix if as_query else self.document_prefix
         out: list[list[float]] = []
         for i in range(0, len(texts), self.batch_size):
-            out += self._batch([cut(t) for t in texts[i : i + self.batch_size]])
+            out += self._batch([cut(prefix + t) for t in texts[i : i + self.batch_size]])
         dims = {len(v) for v in out}
         if len(dims) > 1:
             raise EmbedError(f"the server returned vectors of different sizes: {sorted(dims)}")

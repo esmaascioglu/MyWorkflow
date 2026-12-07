@@ -70,3 +70,17 @@ def test_helpers():
     assert cut("x" * 10_000) == "x" * 8_000
     assert cosine_from_distance(0.0) == 1.0
     assert cosine_from_distance(math.sqrt(2)) == pytest.approx(0.0)
+
+
+def test_query_and_document_prefixes(embed_server):
+    cfg = {
+        "query_prefix": "task: search result | query: ",
+        "document_prefix": "title: none | text: ",
+    }
+    c = client(embed_server, cfg=cfg)
+    c.embed(["def f(): pass"])
+    c.embed(["where is f"], as_query=True)
+    assert embed_server.inputs == [
+        "title: none | text: def f(): pass",
+        "task: search result | query: where is f",
+    ]

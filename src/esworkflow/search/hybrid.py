@@ -86,7 +86,7 @@ def vector_lists(ctx, query: str, kinds: list[str] | None) -> list[list[int]]:
             client = EmbedClient(
                 cfg, timeout=min(QUERY_TIMEOUT, ctx.config.embed_timeout), retry_waits=()
             )
-            vector = client.embed([query])[0]
+            vector = client.embed([query], as_query=True)[0]
         except Exception as exc:  # noqa: BLE001 - this model is skipped, keyword still works
             log.info("vector search with %s unavailable: %s", key, exc)
             continue

@@ -39,6 +39,7 @@ class FakeEmbedServer:
         self.status_next: int | None = None  # answer the next request with this status
         self.requests = 0
         self.texts = 0
+        self.inputs: list[str] = []  # every text received, in order
         self.reverse = True  # return items in reverse order (clients must sort by index)
         self._httpd: ThreadingHTTPServer | None = None
 
@@ -74,6 +75,7 @@ class FakeEmbedServer:
                 if isinstance(texts, str):
                     texts = [texts]
                 server.texts += len(texts)
+                server.inputs += texts
                 make = word_vector if server.mode == "words" else random_vector
                 data = [
                     {"object": "embedding", "index": i, "embedding": make(t, server.dim)}
