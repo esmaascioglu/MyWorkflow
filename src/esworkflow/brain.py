@@ -77,6 +77,7 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
     from esworkflow.graph.index import full_index
     from esworkflow.search.fts import rebuild_chunks
     from esworkflow.vault.skeleton import write_skeleton
+    from esworkflow.vault.sync import sync_vault
 
     cwd = Path(cwd)
     root = paths.worktree_root(cwd)
@@ -115,6 +116,7 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
 
     t0 = time.perf_counter()
     vault_report = write_skeleton(ctx)
+    sync_vault(ctx)
     stages["skeleton"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
@@ -142,7 +144,9 @@ def refresh(ctx: Ctx, *, rebuild: bool = False):
     from esworkflow.graph.index import full_index, sync_with_git
     from esworkflow.search.fts import rebuild_chunks
     from esworkflow.vault.skeleton import write_skeleton
+    from esworkflow.vault.sync import sync_vault
 
+    sync_vault(ctx)
     if rebuild:
         with db.transaction(ctx.conn):
             ctx.conn.execute("DELETE FROM files WHERE branch = ?", (ctx.branch,))
@@ -151,6 +155,7 @@ def refresh(ctx: Ctx, *, rebuild: bool = False):
         report = sync_with_git(ctx)
     stats = export_graph(ctx, graph_json_path(ctx))
     vault_report = write_skeleton(ctx)
+    sync_vault(ctx)  # records the mtimes of the notes the skeleton just wrote
     chunk_report = rebuild_chunks(ctx)
     queue_background(ctx)
     return report, vault_report, chunk_report, stats

@@ -364,12 +364,25 @@ def handoff_context(h, budget_tokens: int = SESSION_START_BUDGET) -> str:
     return "\n".join(lines)
 
 
+def _queue_vault_sync(ctx) -> None:
+    """Notes edited in Obsidian since the last sync: queue a sync job (the hook itself only
+    compares mtimes; parsing runs in the background worker)."""
+    from esworkflow.vault.files import changed_files
+
+    if changed_files(ctx):
+        from esworkflow import jobs
+
+        jobs.enqueue(ctx, "sync", "vault")
+        jobs.start_background(ctx)
+
+
 def session_start(ctx, session_id: str, provider: str, cwd, source: str | None) -> str | None:
     from esworkflow import sessions
     from esworkflow.memory import handoff
 
     started = time.perf_counter()
     session = sessions.touch(ctx, session_id, provider, Path(cwd))
+    _queue_vault_sync(ctx)
     found = None
     if source in ("compact", "resume"):
         found = handoff.own_latest(ctx, session_id)

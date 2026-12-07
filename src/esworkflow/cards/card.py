@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from esworkflow.graph import query
 from esworkflow.tokens import tokens
+from esworkflow.vault import knowledge
 
 MAX_LINE_TEXT = 160
 
@@ -39,22 +40,6 @@ def _does(ctx, node_id: str, info: dict) -> str | None:
         stale = " (stale)" if rows[0]["status"] == "stale" else ""
         return cut(rows[0]["summary"]) + stale
     return cut(info.get("doc")) if info.get("doc") else None
-
-
-def review_rules_for(ctx, node_id: str) -> list[dict]:
-    """Active review rules whose `spec.nodes` holds the node or one of its ancestors."""
-    targets = {node_id, *query.ancestors(ctx, node_id)}
-    out = []
-    for r in ctx.conn.execute(
-        "SELECT id, text, spec FROM rules WHERE check_kind = 'review' AND active = 1 ORDER BY id"
-    ):
-        try:
-            nodes = set(json.loads(r["spec"] or "{}").get("nodes") or [])
-        except (json.JSONDecodeError, AttributeError):
-            nodes = set()
-        if nodes & targets:
-            out.append({"id": r["id"], "text": r["text"]})
-    return out
 
 
 def _recent_change(ctx, node_id: str) -> str | None:
@@ -125,15 +110,15 @@ def build_card(ctx, node_id: str, detail: str = "full") -> Card:
     does = _does(ctx, node_id, info)
     if does and not add(f"does: {does}"):
         return _done(node_id, lines)
-    invariants = review_rules_for(ctx, node_id)
+    invariants = knowledge.invariants_for(ctx, node_id)
     if len(invariants) == 1:
-        if not add(f"invariants: {cut(invariants[0]['text'])} ({invariants[0]['id']}, review)"):
+        if not add(f"invariants: {invariants[0].render()}"):
             return _done(node_id, lines)
     elif invariants:
         if not add("invariants:"):
             return _done(node_id, lines)
         for inv in invariants:
-            if not add(f"  - {cut(inv['text'])} ({inv['id']}, review)"):
+            if not add(f"  - {inv.render()}"):
                 return _done(node_id, lines)
     flagged = []
     for caller in callers:
@@ -169,11 +154,24 @@ def build_card(ctx, node_id: str, detail: str = "full") -> Card:
             if not add(f"  - {n.created_at[:10]} [{n.kind}] {cut(n.text)}{on}"):
                 return _done(node_id, lines)
     tests = query.tests_for(ctx, node_id)[:3]
-    if tests and not add("tests: " + ", ".join(tests)):
+    gaps = knowledge.gaps_for(ctx, node_id)
+    if (tests or gaps) and not add("tests: " + (", ".join(tests) if tests else "none found")):
+        return _done(node_id, lines)
+    for gap in gaps:
+        if not add(f"  gap: {gap.render()}"):
+            return _done(node_id, lines)
+    depends = knowledge.depends_for(ctx, node_id)
+    if depends and not add("depends: " + "; ".join(f.render() for f in depends)):
         return _done(node_id, lines)
     change = _recent_change(ctx, node_id)
-    if change:
-        add(f"recent changes: {change}")
+    if change and not add(f"recent changes: {change}"):
+        return _done(node_id, lines)
+    decisions = knowledge.decisions_for(ctx, node_id)
+    if decisions and not add("decisions: " + "; ".join(f.render() for f in decisions)):
+        return _done(node_id, lines)
+    questions = knowledge.open_for(ctx, node_id)
+    if questions:
+        add("open: " + "; ".join(f.render() for f in questions))
     return _done(node_id, lines)
 
 

@@ -34,3 +34,29 @@ def dump(meta: dict, body: str) -> str:
         meta, sort_keys=False, default_flow_style=None, allow_unicode=True, width=100
     )
     return f"---\n{head}---\n{body}"
+
+
+class FrontmatterError(ValueError):
+    pass
+
+
+def parse_strict(text: str) -> tuple[dict, str]:
+    """(frontmatter, body); raises FrontmatterError when there is none or it is not valid
+    YAML mapping. Never changes anything."""
+    if not text.startswith("---\n"):
+        raise FrontmatterError("no frontmatter (the file does not start with ---)")
+    end = text.find("\n---", 4)
+    if end == -1:
+        raise FrontmatterError("the frontmatter has no closing ---")
+    head = text[4:end]
+    rest = text[end + 4 :]
+    body = rest[1:] if rest.startswith("\n") else rest
+    try:
+        data = yaml.safe_load(head)
+    except yaml.YAMLError as exc:
+        raise FrontmatterError(f"invalid YAML: {str(exc).splitlines()[0]}") from exc
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise FrontmatterError("the frontmatter is not a mapping")
+    return data, body

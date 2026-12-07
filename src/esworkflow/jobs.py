@@ -23,7 +23,7 @@ from esworkflow.timeutil import utc_now
 
 MAX_ATTEMPTS = 3
 STALE_MINUTES = 10
-KINDS = ("embed", "enrich", "cards")
+KINDS = ("embed", "enrich", "cards", "sync")
 
 
 @dataclass
@@ -171,7 +171,12 @@ def _handlers() -> dict[str, Callable]:
 
         warm_cards(ctx)
 
-    return {"embed": embed, "enrich": enrich, "cards": cards}
+    def sync(ctx, target: str) -> None:
+        from esworkflow.vault.sync import sync_vault
+
+        sync_vault(ctx)
+
+    return {"embed": embed, "enrich": enrich, "cards": cards, "sync": sync}
 
 
 def run_worker(

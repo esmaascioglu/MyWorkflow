@@ -8,12 +8,12 @@ import re
 from pathlib import Path, PurePosixPath
 
 from esworkflow import db, jsoncap
-from esworkflow.cards.card import review_rules_for
 from esworkflow.graph import query
 from esworkflow.graph.impact import changes_from_git, impact_of_nodes
 from esworkflow.graph.index import sync_with_git
 from esworkflow.memory import MemoryInputError, episodes, mistakes, session_parts
 from esworkflow.timeutil import utc_now
+from esworkflow.vault import knowledge
 
 MAX_TESTS = 20
 MAX_SIMILAR = 5
@@ -110,8 +110,11 @@ def pytest_target(ctx, node_id: str, pythons: dict[str, str] | None = None) -> d
 
 
 def review_start(ctx, session) -> dict:
+    from esworkflow.vault.sync import sync_vault
+
     session_id, provider = session_parts(session)
     sync_with_git(ctx)
+    sync_vault(ctx)
 
     changes = session_changes(ctx, session_id)
     for node_id, change in changes_from_git(ctx).items():
@@ -147,11 +150,15 @@ def review_start(ctx, session) -> dict:
 
     invariants, seen_rules = [], set()
     for node_id in [*live, *(a["node_id"] for a in affected)]:
-        for rule in review_rules_for(ctx, node_id):
-            if rule["id"] in seen_rules:
+        for fact in knowledge.invariants_for(ctx, node_id):
+            rule_id = fact.label.split(",")[0].strip()
+            if (rule_id, fact.text) in seen_rules:
                 continue
-            seen_rules.add(rule["id"])
-            invariants.append({"node_id": node_id, "text": rule["text"], "rule_id": rule["id"]})
+            seen_rules.add((rule_id, fact.text))
+            item = {"node_id": node_id, "text": fact.text, "rule_id": rule_id}
+            if fact.stale:
+                item["stale"] = True
+            invariants.append(item)
 
     tests, seen_tests = [], set()
     pythons: dict[str, str] = {}

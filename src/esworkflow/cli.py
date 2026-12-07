@@ -838,6 +838,30 @@ def mem() -> None:
     """Search the shared memory."""
 
 
+@mem.command("sync")
+@click.option("--force", is_flag=True, help="Parse every note, not only the changed ones.")
+def mem_sync(force: bool) -> None:
+    """Read the notes people wrote in the vault into the brain."""
+    from esworkflow.vault.sync import sync_vault
+
+    ctx = open_brain()
+    report = sync_vault(ctx, force=force)
+    click.echo(
+        f"vault: {report.scanned} notes, {len(report.synced)} synced, {report.unchanged} "
+        f"unchanged, {report.claims} claims, {len(report.skipped)} skipped"
+    )
+    for rel, reason in report.skipped:
+        click.echo(f"  skipped {rel}: {reason}")
+    for warning in report.warnings:
+        click.echo(f"  warning: {warning}")
+    for node_id in report.flags_set:
+        click.echo(f"  flag set from the vault on {node_id}")
+    for node_id in report.flags_removed:
+        click.echo(f"  flag removed (the note no longer sets it) on {node_id}")
+    for rel in report.removed:
+        click.echo(f"  removed {rel} (the file is gone)")
+
+
 @mem.command("search")
 @click.argument("text")
 @click.option("--limit", default=10, show_default=True, type=click.IntRange(1, 100))
