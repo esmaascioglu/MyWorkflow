@@ -119,8 +119,10 @@ def review_submit(
     skipped: list[str] | None = None,
     mistakes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Submit the review: a verdict (holds, violated, cannot_tell) with evidence per invariant,
-    the tests you ran, everything you skipped and every mistake you made."""
+    """Submit the review: items [{node_id, invariant, verdict: holds|violated|cannot_tell,
+    evidence}], tests_run [{id, passed: true|false}], skipped [text] and mistakes [{kind, what,
+    fix, node_ids, severity}] with kind missed_caller, broke_invariant, wrong_assumption,
+    skipped_test, scope_creep or other."""
     return tools.call(
         "review_submit", items=items, tests_run=tests_run, skipped=skipped, mistakes=mistakes
     )

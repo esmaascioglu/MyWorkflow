@@ -79,3 +79,4 @@ differently from what a sprint document says. One line each.
 - 2026-12-06 · sprint 2 step 13 · `es check --staged` logs one `other` mistake (`detected_by = 'check'`) per session that changed a failing node in the last 24 hours, once per session and failure text. The brain-folder check has no nodes and logs nothing.
 - 2026-12-06 · sprint 2 step 13 · `es mem search` searches chunks of kind `note` (vault notes and memory notes), `episode` and `mistake`; memory hits show a short excerpt as their summary.
 - 2026-12-06 · sprint 2 step 14 · Hook latency with cards on (fixture brain, orange card path, 200 calls): median 112–116 ms, p95 124–129 ms (sprint 1: 103/112 ms).
+- 2026-12-07 · sprint 2 acceptance · The review packet's test `command` uses the project's own `venv/bin/python` or `.venv/bin/python` when one exists; the `review_submit` description and the packet instructions spell out the item, test and mistake shapes, because a real agent guessed them wrong once.

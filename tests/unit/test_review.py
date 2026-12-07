@@ -124,3 +124,21 @@ def test_packet_is_capped(brain, changed):
     out = jsoncap.cap(big, 8000)
     assert out["truncated"] is True and jsoncap.size(out) <= 8000
     assert jsoncap.cap({"a": 1}) == {"a": 1}
+
+
+def test_packet_uses_project_venv(brain, changed):
+    venv = brain.repo / "venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").write_text("")
+    packet = review.review_start(brain.ctx, changed)
+    assert packet["tests"][0]["command"].startswith(
+        "cd apps/shop && ../../venv/bin/python -m pytest"
+    )
+    assert "kind is one of missed_caller" in packet["instructions"]
+
+
+def test_failed_result_word_counts_as_failed(brain, changed):
+    result = review.review_submit(
+        brain.ctx, changed, [], [{"id": "t::x", "result": "failed"}], [], []
+    )
+    assert len(result["mistakes_logged"]) == 1

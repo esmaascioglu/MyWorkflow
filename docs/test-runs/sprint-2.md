@@ -30,12 +30,34 @@ files. `git status --porcelain` was empty before and after.
 | Test project, run 1 | 132.0 ms | 169.0 ms | 205.0 ms |
 | Test project, run 2 | 129.4 ms | 161.9 ms | 199.9 ms |
 
-### Pending: needs the developer (real client sessions)
+### Claude Code session (2026-12-07, run by the developer with `es cc`, auto mode)
 
-1. `es setup claude` and `es cc` on the test branch: the eleven `brain` tools are listed; a small
-   real change shows the card before the edit and the impact note after it; the stop is blocked
-   until `review_submit`; one `note_add`; a handoff at the end.
-2. Codex CLI (not installed on this machine at the time of the run): `es setup codex`, trust the
+Prompt: add comments to the orange-flagged service function. Hook log, tool log and captured
+payloads agree:
+
+| Expected | Result |
+|---|---|
+| Brain tools available, skills used | `brain-handoff`, `brain-edit`, `brain-review` loaded; tools called: `handoff_read`, `locate`, `node_card`, `impact`, `review_start`, `review_submit` (twice), `handoff_write` |
+| Card before the edit | `node_card` returned the card and the agent named the orange flag and its reason before editing. The pre-edit hook sent no second copy, because the card was already sent in that session (one `session_cards` row): the MCP server resolved the same session as the hooks |
+| Impact note after the edit | none, correctly: the function has no flagged callers |
+| Review | submitted after the edit; one self-logged mistake (`wrong_assumption`: ran the tests with the system Python before the project's environment); a parity test was listed as skipped (needs a local service) |
+| Stop | allowed, because the review covered the change (`stop_blocks` 0) |
+| Handoff | written by the agent (goal, done, next, decisions, open question, resume command) |
+| `note_add` | not called: the agent found no durable fact. Still to check |
+| Hook errors | none; pre-edit 29 ms, post-edit 111 ms in-process |
+
+Problems found and fixed:
+
+| Problem | Fix |
+|---|---|
+| The first `review_submit` was rejected: the agent did not know the allowed mistake kinds | The `review_submit` tool description and the packet instructions now give the exact shapes and the kind list |
+| The agent reported tests as `"result": "skipped"/"passed"` instead of `"passed": bool` | Shapes documented as above; a `result` of `failed`/`error` now also counts as a failed test |
+| The packet's test command used `python`, so the agent first ran the tests outside the project's environment | The command uses `venv/bin/python` or `.venv/bin/python` (relative to the test's folder) when the project has one |
+
+### Still open
+
+1. Done above, except: one `note_add`, and a real blocked stop (see `docs/BACKLOG.md`).
+2. **Deferred, see `docs/BACKLOG.md`.** Codex CLI (not installed at the time of the run): `es setup codex`, trust the
    hooks with `/hooks`, `es cx`. Session start shows the handoff of step 1 and the standing
    instructions; `node_card` for the changed function shows the note and any mistake of step 1;
    a patch on the red-flagged function is denied with the `es approve` hint and passes once after

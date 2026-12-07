@@ -4,6 +4,7 @@ every mistake. `review_start` builds the packet, `review_submit` stores the verd
 from __future__ import annotations
 
 import json
+import os
 from pathlib import PurePosixPath
 
 from esworkflow import db, jsoncap
@@ -19,8 +20,12 @@ MAX_SIMILAR = 5
 VERDICTS = ("holds", "violated", "cannot_tell")
 INSTRUCTIONS = (
     "Run the tests. Judge each invariant as holds, violated or cannot_tell, with one line of "
-    "evidence. List everything you skipped and every mistake you made. Then call review_submit."
+    "evidence. List everything you skipped and every mistake you made. Then call review_submit "
+    "with items [{node_id, invariant, verdict, evidence}], tests_run [{id, passed: true|false}], "
+    "skipped [text] and mistakes [{kind, what, fix, node_ids, severity}], where kind is one of "
+    "missed_caller, broke_invariant, wrong_assumption, skipped_test, scope_creep, other."
 )
+VENV_PYTHONS = (".venv/bin/python", "venv/bin/python")
 
 
 def session_changes(ctx, session_id: str | None) -> dict[str, str]:
@@ -64,11 +69,13 @@ def pytest_target(ctx, node_id: str) -> dict | None:
             break
     local = path if cwd == "." else str(PurePosixPath(path).relative_to(cwd))
     selector = "::".join([local, *parts])
-    command = (
-        f"python -m pytest {selector}"
-        if cwd == "."
-        else (f"cd {cwd} && python -m pytest {selector}")
-    )
+    python = "python"
+    for candidate in VENV_PYTHONS:  # the project's own environment, when it has one
+        if (ctx.root / candidate).exists():
+            python = os.path.relpath(ctx.root / candidate, ctx.root / cwd)
+            break
+    run = f"{python} -m pytest {selector}"
+    command = run if cwd == "." else f"cd {cwd} && {run}"
     return {"id": "::".join([path, *parts]), "cwd": cwd, "command": command}
 
 
@@ -265,7 +272,8 @@ def review_submit(ctx, session, items, tests_run, skipped, mistakes_in) -> dict:
             logged.append(new_id)
 
     for test in tests_run:
-        if test.get("passed") is not False:
+        result_word = str(test.get("result", "")).lower()
+        if test.get("passed") is not False and result_word not in ("failed", "fail", "error"):
             continue
         test_id = str(test.get("id") or test.get("command") or "a test")
         if test_id in reported_text or any(m["kind"] == "skipped_test" for m in mistakes_in):
