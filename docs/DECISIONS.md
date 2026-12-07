@@ -20,3 +20,4 @@ differently from what a sprint document says. One line each.
 - 2026-12-06 · step 6 · Snapshots caused by a hook (`session_id` set) are stored with `dirty = 1` without asking git; other snapshots run `git diff --quiet HEAD -- <scope>`.
 - 2026-12-06 · step 6 · Globs (`exclude`, `deny_write`) use fnmatch semantics where `*` also matches `/`, plus `**/` for zero or more segments (`esworkflow/globs.py`). A broad match is the safe side for deny rules.
 - 2026-12-06 · step 6 · `esworkflow/brain.py` holds the `Ctx` object (worktree root, brain folder, branch, config, connection) and `init_brain()`, the library function behind `es init`.
+- 2026-12-06 · step 7 · `impact(None)` also reports nodes deleted since HEAD (distance 0, path and line from the HEAD version). Their former callers are not found, because their edges now point to `unresolved:` ids; `es check` and later the review cover that case.
