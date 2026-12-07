@@ -76,11 +76,12 @@ def migrations() -> list[tuple[int, Path]]:
     return sorted(found)
 
 
-def migrate(conn: sqlite3.Connection) -> int:
-    """Apply every migration above the current version, each in one transaction."""
+def migrate(conn: sqlite3.Connection, target: int | None = None) -> int:
+    """Apply every migration above the current version (up to `target`), each in one
+    transaction."""
     current = schema_version(conn)
     for number, file in migrations():
-        if number <= current:
+        if number <= current or (target is not None and number > target):
             continue
         script = file.read_text(encoding="utf-8")
         # executescript() would commit on its own; wrap the script so it is all or nothing.

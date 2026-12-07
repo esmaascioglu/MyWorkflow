@@ -3,11 +3,11 @@ import stat
 from esworkflow import db
 
 
-def test_fresh_database_migrates_to_version_1(tmp_path):
+def test_fresh_database_migrates_to_latest(tmp_path):
     brain = tmp_path / ".es"
     db.create_brain_folder(brain)
     conn = db.open_brain_db(brain)
-    assert db.schema_version(conn) == 1
+    assert db.schema_version(conn) == 2
     tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"nodes", "node_versions", "edges", "flags", "rules", "chunks", "hook_log"} <= tables
     rules = {r["id"]: r for r in conn.execute("SELECT * FROM rules")}
@@ -17,9 +17,9 @@ def test_fresh_database_migrates_to_version_1(tmp_path):
 
 def test_migrate_twice_changes_nothing(tmp_path):
     conn = db.connect(tmp_path / "brain.db")
-    assert db.migrate(conn) == 1
+    assert db.migrate(conn) == 2
     before = conn.execute("SELECT * FROM rules ORDER BY id").fetchall()
-    assert db.migrate(conn) == 1
+    assert db.migrate(conn) == 2
     after = conn.execute("SELECT * FROM rules ORDER BY id").fetchall()
     assert [tuple(r) for r in before] == [tuple(r) for r in after]
     assert conn.execute("SELECT count(*) FROM meta").fetchone()[0] == 1
@@ -67,3 +67,37 @@ def test_transaction_rolls_back(tmp_path):
     except RuntimeError:
         pass
     assert conn.execute("SELECT count(*) FROM meta WHERE key='x'").fetchone()[0] == 0
+
+
+def test_sprint1_database_migrates_to_version_2_without_losing_rows(tmp_path):
+    conn = db.connect(tmp_path / "brain.db")
+    assert db.migrate(conn, target=1) == 1
+    conn.execute(
+        "INSERT INTO sessions(id, provider, worktree, branch, started_at, last_seen_at) "
+        "VALUES ('s1', 'claude', '/w', 'main', 't', 't')"
+    )
+    conn.execute(
+        "INSERT INTO flags(node_id, level, reason, set_by, set_at) "
+        "VALUES ('a.b', 'red', 'r', 'cli', 't')"
+    )
+    assert db.migrate(conn) == 2
+    assert db.schema_version(conn) == 2
+    row = conn.execute("SELECT * FROM sessions WHERE id = 's1'").fetchone()
+    assert row["provider"] == "claude" and row["last_message"] is None
+    assert conn.execute("SELECT count(*) FROM flags").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM rules WHERE built_in = 1").fetchone()[0] == 2
+    tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {
+        "approvals",
+        "notes",
+        "note_nodes",
+        "lessons",
+        "mistakes",
+        "mistake_nodes",
+        "reviews",
+        "episodes",
+        "handoffs",
+        "claims",
+        "card_cache",
+        "tool_log",
+    } <= tables
