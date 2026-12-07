@@ -1,0 +1,330 @@
+"""The session review: the agent checks its own change against tests and invariants, and logs
+every mistake. `review_start` builds the packet, `review_submit` stores the verdicts."""
+
+from __future__ import annotations
+
+import json
+from pathlib import PurePosixPath
+
+from esworkflow import db, jsoncap
+from esworkflow.cards.card import review_rules_for
+from esworkflow.graph import query
+from esworkflow.graph.impact import changes_from_git, impact_of_nodes
+from esworkflow.graph.index import sync_with_git
+from esworkflow.memory import MemoryInputError, episodes, mistakes, session_parts
+from esworkflow.timeutil import utc_now
+
+MAX_TESTS = 20
+MAX_SIMILAR = 5
+VERDICTS = ("holds", "violated", "cannot_tell")
+INSTRUCTIONS = (
+    "Run the tests. Judge each invariant as holds, violated or cannot_tell, with one line of "
+    "evidence. List everything you skipped and every mistake you made. Then call review_submit."
+)
+
+
+def session_changes(ctx, session_id: str | None) -> dict[str, str]:
+    """node id -> newest change kind recorded by the post-edit gate for the session."""
+    if not session_id:
+        return {}
+    out: dict[str, str] = {}
+    for r in ctx.conn.execute(
+        "SELECT node_id, change FROM session_changes WHERE session_id = ? ORDER BY rowid",
+        (session_id,),
+    ):
+        out[r["node_id"]] = r["change"]
+    return out
+
+
+def last_change_rowid(ctx, session_id: str) -> int:
+    row = ctx.conn.execute(
+        "SELECT max(rowid) FROM session_changes WHERE session_id = ?", (session_id,)
+    ).fetchone()
+    return row[0] or 0
+
+
+def pytest_target(ctx, node_id: str) -> dict | None:
+    """{"id": "<repo path>::<Class>::<test>", "cwd": <source root>, "command": ...}."""
+    info = query.node(ctx, node_id)
+    if info is None:
+        return None
+    module = ctx.conn.execute(
+        "SELECT nv.node_id FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
+        "WHERE nv.branch = ? AND nv.path = ? AND nv.valid_to IS NULL AND n.kind = 'module'",
+        (ctx.branch, info["path"]),
+    ).fetchone()
+    if module is None or not node_id.startswith(module[0] + "."):
+        return None
+    parts = node_id[len(module[0]) + 1 :].split(".")
+    path = info["path"]
+    cwd = "."
+    for root in ctx.config.source_roots:
+        if root not in (".", "") and path.startswith(root.rstrip("/") + "/"):
+            cwd = root
+            break
+    local = path if cwd == "." else str(PurePosixPath(path).relative_to(cwd))
+    selector = "::".join([local, *parts])
+    command = (
+        f"python -m pytest {selector}"
+        if cwd == "."
+        else (f"cd {cwd} && python -m pytest {selector}")
+    )
+    return {"id": "::".join([path, *parts]), "cwd": cwd, "command": command}
+
+
+def review_start(ctx, session) -> dict:
+    session_id, provider = session_parts(session)
+    sync_with_git(ctx)
+
+    changes = session_changes(ctx, session_id)
+    for node_id, change in changes_from_git(ctx).items():
+        changes.setdefault(node_id, change)
+    flags = query.all_flags(ctx)
+    changed = []
+    for node_id, change in changes.items():
+        info = query.node(ctx, node_id)
+        flag = query.effective_flag(ctx, node_id, flags) if info else None
+        changed.append(
+            {
+                "node_id": node_id,
+                "change": change,
+                "path": info["path"] if info else None,
+                "flag": flag.level if flag else None,
+            }
+        )
+
+    live = [c["node_id"] for c in changed if c["change"] != "deleted"]
+    result = impact_of_nodes(ctx, live, hops=2)
+    changed_ids = set(changes)
+    affected = [
+        {
+            "node_id": r.node_id,
+            "distance": r.distance,
+            "direction": r.direction,
+            "flag": r.flag,
+            "reason": r.reason,
+        }
+        for r in result.rows
+        if r.node_id not in changed_ids
+    ]
+
+    invariants, seen_rules = [], set()
+    for node_id in [*live, *(a["node_id"] for a in affected)]:
+        for rule in review_rules_for(ctx, node_id):
+            if rule["id"] in seen_rules:
+                continue
+            seen_rules.add(rule["id"])
+            invariants.append({"node_id": node_id, "text": rule["text"], "rule_id": rule["id"]})
+
+    tests, seen_tests = [], set()
+    for node_id in [*live, *(a["node_id"] for a in affected)]:
+        candidates = query.tests_for(ctx, node_id)
+        if query.is_test_function(
+            node_id,
+            (query.node(ctx, node_id) or {}).get("kind", ""),
+            (query.node(ctx, node_id) or {}).get("path"),
+        ):
+            candidates = [node_id, *candidates]
+        for test_id in candidates:
+            if test_id in seen_tests or len(tests) >= MAX_TESTS:
+                continue
+            seen_tests.add(test_id)
+            target = pytest_target(ctx, test_id)
+            if target:
+                tests.append(target)
+
+    similar, seen_mistakes = [], set()
+    for node_id in live:
+        for m in mistakes.for_node(ctx, node_id, limit=MAX_SIMILAR):
+            if m.id in seen_mistakes or len(similar) >= MAX_SIMILAR:
+                continue
+            seen_mistakes.add(m.id)
+            similar.append({"id": m.id, "kind": m.kind, "what": m.what})
+
+    with db.transaction(ctx.conn):
+        ctx.conn.execute(
+            "INSERT INTO reviews(session_id, provider, changed_nodes, affected_nodes, items, "
+            "tests_run, skipped, started_at, submitted_at, last_change_rowid) "
+            "VALUES (?, ?, ?, ?, '[]', '[]', '[]', ?, NULL, 0) ON CONFLICT(session_id) DO UPDATE "
+            "SET changed_nodes = excluded.changed_nodes, affected_nodes = excluded."
+            "affected_nodes, items = '[]', tests_run = '[]', skipped = '[]', "
+            "started_at = excluded.started_at, submitted_at = NULL, last_change_rowid = 0",
+            (
+                session_id or "anonymous",
+                provider,
+                json.dumps(changed),
+                json.dumps(affected),
+                utc_now(),
+            ),
+        )
+    packet = {
+        "session_id": session_id,
+        "changed_nodes": changed,
+        "affected_nodes": affected,
+        "invariants": invariants,
+        "tests": tests,
+        "similar_mistakes": similar,
+        "instructions": INSTRUCTIONS,
+    }
+    if not changed:
+        packet["instructions"] = "No code changed in this session. Nothing to review."
+    return jsoncap.cap(packet)
+
+
+def _validate(items, tests_run, skipped, mistake_entries) -> None:
+    if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+        raise MemoryInputError("items must be a list of objects")
+    for item in items:
+        if item.get("verdict") not in VERDICTS:
+            raise MemoryInputError(f"each item needs a verdict: one of {', '.join(VERDICTS)}")
+    if not isinstance(tests_run, list) or not all(isinstance(t, dict) for t in tests_run):
+        raise MemoryInputError("tests_run must be a list of objects with id or command")
+    if not isinstance(skipped, list):
+        raise MemoryInputError("skipped must be a list of strings")
+    if not isinstance(mistake_entries, list) or not all(
+        isinstance(m, dict) for m in mistake_entries
+    ):
+        raise MemoryInputError("mistakes must be a list of objects")
+    for m in mistake_entries:
+        if m.get("kind") not in mistakes.KINDS:
+            raise MemoryInputError(f"each mistake needs a kind: one of {', '.join(mistakes.KINDS)}")
+        if not str(m.get("what") or "").strip():
+            raise MemoryInputError("each mistake needs `what`")
+
+
+def _log_once(ctx, session, *, kind, what, fix, node_ids, severity, detected_by) -> str | None:
+    """Log a mistake unless the same session already logged the same kind and text (a
+    second review_submit must not duplicate mistakes)."""
+    session_id, _ = session_parts(session)
+    what = what.strip()[: mistakes.MAX_CHARS].strip()
+    row = ctx.conn.execute(
+        "SELECT id FROM mistakes WHERE coalesce(session_id, '') = ? AND kind = ? AND what = ?",
+        (session_id or "", kind, what),
+    ).fetchone()
+    if row is not None:
+        return None
+    known = query.current_ids(ctx, list(node_ids or []))
+    result = mistakes.log_mistake(
+        ctx,
+        kind,
+        what,
+        (fix or "")[: mistakes.MAX_CHARS],
+        [n for n in node_ids or [] if n in known],
+        severity if severity in mistakes.SEVERITIES else "medium",
+        detected_by=detected_by,
+        session=session,
+    )
+    return result.id
+
+
+def review_submit(ctx, session, items, tests_run, skipped, mistakes_in) -> dict:
+    items, tests_run = items or [], tests_run or []
+    skipped, mistakes_in = skipped or [], mistakes_in or []
+    _validate(items, tests_run, skipped, mistakes_in)
+    session_id, provider = session_parts(session)
+    sid = session_id or "anonymous"
+    logged: list[str] = []
+
+    for m in mistakes_in:
+        new_id = _log_once(
+            ctx,
+            session,
+            kind=m["kind"],
+            what=str(m["what"]),
+            fix=str(m.get("fix") or ""),
+            node_ids=list(m.get("node_ids") or []),
+            severity=str(m.get("severity") or "medium"),
+            detected_by="self",
+        )
+        if new_id:
+            logged.append(new_id)
+    reported_nodes = {n for m in mistakes_in for n in (m.get("node_ids") or [])}
+    reported_text = " ".join(f"{m.get('what', '')} {m.get('fix', '')}" for m in mistakes_in)
+
+    for item in items:
+        if item.get("verdict") != "violated":
+            continue
+        node_id = str(item.get("node_id") or "")
+        if node_id and node_id in reported_nodes:
+            continue
+        what = (
+            f"Violated invariant on {node_id or 'an unnamed node'}: {item.get('invariant', '')}. "
+            f"Evidence: {item.get('evidence', '')}"
+        )
+        new_id = _log_once(
+            ctx,
+            session,
+            kind="broke_invariant",
+            what=what,
+            fix="",
+            node_ids=[node_id] if node_id else [],
+            severity="medium",
+            detected_by="check",
+        )
+        if new_id:
+            logged.append(new_id)
+
+    for test in tests_run:
+        if test.get("passed") is not False:
+            continue
+        test_id = str(test.get("id") or test.get("command") or "a test")
+        if test_id in reported_text or any(m["kind"] == "skipped_test" for m in mistakes_in):
+            continue
+        new_id = _log_once(
+            ctx,
+            session,
+            kind="skipped_test",
+            what=f"Test failed and was not fixed: {test_id}",
+            fix="",
+            node_ids=[],
+            severity="medium",
+            detected_by="check",
+        )
+        if new_id:
+            logged.append(new_id)
+
+    exists = ctx.conn.execute("SELECT id FROM reviews WHERE session_id = ?", (sid,)).fetchone()
+    now = utc_now()
+    with db.transaction(ctx.conn):
+        if exists is None:
+            changed = [{"node_id": n, "change": c} for n, c in session_changes(ctx, sid).items()]
+            ctx.conn.execute(
+                "INSERT INTO reviews(session_id, provider, changed_nodes, affected_nodes, "
+                "started_at) VALUES (?, ?, ?, '[]', ?)",
+                (sid, provider, json.dumps(changed), now),
+            )
+        ctx.conn.execute(
+            "UPDATE reviews SET items = ?, tests_run = ?, skipped = ?, submitted_at = ?, "
+            "last_change_rowid = ? WHERE session_id = ?",
+            (
+                json.dumps(items),
+                json.dumps(tests_run),
+                json.dumps([str(s) for s in skipped]),
+                now,
+                last_change_rowid(ctx, sid),
+                sid,
+            ),
+        )
+        review_id = ctx.conn.execute(
+            "SELECT id FROM reviews WHERE session_id = ?", (sid,)
+        ).fetchone()[0]
+
+    open_questions = [
+        f"{i.get('node_id', '?')}: {i.get('invariant', '')}".strip()
+        for i in items
+        if i.get("verdict") == "cannot_tell"
+    ] + [str(s) for s in skipped]
+    if session_id:
+        episodes.write_episode(ctx, session_id)
+    return {"review_id": review_id, "mistakes_logged": logged, "open_questions": open_questions}
+
+
+def review_covers_changes(ctx, session_id: str) -> bool:
+    """True when the session's review was submitted after its newest change."""
+    row = ctx.conn.execute(
+        "SELECT submitted_at, last_change_rowid FROM reviews WHERE session_id = ?",
+        (session_id,),
+    ).fetchone()
+    if row is None or row["submitted_at"] is None:
+        return False
+    return row["last_change_rowid"] >= last_change_rowid(ctx, session_id)

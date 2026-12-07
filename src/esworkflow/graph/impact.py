@@ -36,6 +36,31 @@ class ImpactResult:
     deleted: list[str] = field(default_factory=list)  # changed nodes that no longer exist
 
 
+def changes_from_git(ctx) -> dict[str, str]:
+    """node id -> 'added' | 'modified' | 'deleted', between HEAD and the working tree."""
+    out: dict[str, str] = {}
+    for rel_path in gitutil.changed_files(ctx.root):
+        if not in_scope(ctx, rel_path):
+            continue
+        mod = module_id(ctx, rel_path)
+        old_text = gitutil.show_file(ctx.root, "HEAD", rel_path)
+        old = {n.id: n for n in parse_source(old_text, rel_path, mod).nodes} if old_text else {}
+        disk = ctx.root / rel_path
+        new = {}
+        if disk.is_file():
+            text = disk.read_text(encoding="utf-8", errors="replace")
+            new = {n.id: n for n in parse_source(text, rel_path, mod).nodes}
+        for node_id, node in new.items():
+            if node_id not in old:
+                out[node_id] = "added"
+            elif old[node_id].content_hash != node.content_hash:
+                out[node_id] = "modified"
+        for node_id in old:
+            if node_id not in new:
+                out[node_id] = "deleted"
+    return out
+
+
 def changed_nodes_from_git(ctx) -> tuple[list[str], dict[str, tuple[str, int]]]:
     """Nodes that differ between HEAD and the working tree, for files in the scope.
 

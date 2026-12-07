@@ -73,7 +73,8 @@ CREATE TABLE reviews (
   tests_run TEXT NOT NULL DEFAULT '[]',
   skipped TEXT NOT NULL DEFAULT '[]',
   started_at TEXT NOT NULL,
-  submitted_at TEXT
+  submitted_at TEXT,
+  last_change_rowid INTEGER NOT NULL DEFAULT 0   -- newest session_changes rowid the review covers
 );
 
 CREATE TABLE episodes (
