@@ -137,6 +137,11 @@ def init(scopes: tuple[str, ...], force: bool) -> None:
     click.echo(
         "time: " + ", ".join(f"{name} {seconds:.2f}s" for name, seconds in result.stages.items())
     )
+    from esworkflow import jobs
+
+    queued = jobs.counts(ctx).get("queued", 0)
+    if queued:
+        click.echo(f"background: {queued} job(s) queued (embeddings); follow them with es status")
     click.echo("next: es status · es impact <file> · es flag <node> red --reason ... · es cc")
     ctx.close()
 
@@ -189,6 +194,8 @@ def status(as_json: bool) -> None:
         f"cards (7 days): {data['cards_sent_7d']} sent, {data['card_tokens_7d']} tokens, "
         f"cache hit rate {'-' if rate is None else f'{rate:.0%}'}"
     )
+    job_counts = ", ".join(f"{k} {v}" for k, v in sorted(data["jobs"].items())) or "none"
+    click.echo(f"jobs: {job_counts}")
 
 
 @cli.command()
@@ -498,6 +505,63 @@ def check(
         if report.failed:
             click.echo("es check failed", err=True)
     sys.exit(report.exit_code)
+
+
+# ---- background jobs ---------------------------------------------------------------------
+
+
+@cli.group()
+def jobs() -> None:
+    """Background jobs (embeddings, enrichment)."""
+
+
+@jobs.command("run")
+@click.option("--kind", "kinds", multiple=True, type=click.Choice(["embed", "enrich", "cards"]))
+@click.option("--max-seconds", type=float, default=None)
+def jobs_run(kinds: tuple[str, ...], max_seconds: float | None) -> None:
+    """Run queued jobs until the queue is empty (one worker per brain)."""
+    from esworkflow import jobs as jobs_mod
+
+    ctx = open_brain()
+    report = jobs_mod.run_with_lock(ctx, kinds or None, max_seconds=max_seconds)
+    if report is None:
+        click.echo(f"a worker is already running (pid {jobs_mod.lock_holder(ctx)})")
+        return
+    click.echo(
+        f"jobs: {report.done} done, {report.failed} failed, {report.retried} retried"
+        + (" (stopped)" if report.stopped else "")
+    )
+    for error in report.errors:
+        click.echo(f"  {error}")
+
+
+@jobs.command("list")
+@click.option("--limit", default=20, show_default=True, type=click.IntRange(1, 1000))
+def jobs_list(limit: int) -> None:
+    from esworkflow import jobs as jobs_mod
+
+    ctx = open_brain()
+    rows = jobs_mod.list_jobs(ctx, limit)
+    if not rows:
+        click.echo("no jobs")
+    for j in rows:
+        error = f"  {j['error']}" if j["error"] else ""
+        click.echo(
+            f"#{j['id']:<5} {j['kind']:7} {j['state']:8} {j['target']}  "
+            f"attempts {j['attempts']}  {j['created_at']}{error}"
+        )
+    holder = jobs_mod.lock_holder(ctx)
+    click.echo(f"worker: {'running, pid ' + str(holder) if holder else 'not running'}")
+
+
+@jobs.command("stop")
+def jobs_stop() -> None:
+    """Ask the running worker to stop after its current job."""
+    from esworkflow import jobs as jobs_mod
+
+    ctx = open_brain()
+    pid = jobs_mod.stop_worker(ctx)
+    click.echo(f"asked worker {pid} to stop" if pid else "no worker is running")
 
 
 # ---- memory ------------------------------------------------------------------------------

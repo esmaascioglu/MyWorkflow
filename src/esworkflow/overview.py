@@ -95,6 +95,10 @@ def memory_status(ctx, since: str) -> dict:
         "card_tokens_7d": cards["tokens"],
         "card_cache_hit_rate_7d": round(cards["hits"] / looked_up, 3) if looked_up else None,
         "handoffs": conn.execute("SELECT count(*) FROM handoffs").fetchone()[0],
+        "jobs": {
+            r["state"]: r["c"]
+            for r in conn.execute("SELECT state, count(*) AS c FROM jobs GROUP BY state")
+        },
     }
 
 

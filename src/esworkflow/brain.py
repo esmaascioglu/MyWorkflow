@@ -120,6 +120,7 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
     t0 = time.perf_counter()
     chunk_report = rebuild_chunks(ctx)
     stages["chunks"] = time.perf_counter() - t0
+    queue_background(ctx)
     return InitResult(
         ctx=ctx,
         messages=messages,
@@ -151,4 +152,16 @@ def refresh(ctx: Ctx, *, rebuild: bool = False):
     stats = export_graph(ctx, graph_json_path(ctx))
     vault_report = write_skeleton(ctx)
     chunk_report = rebuild_chunks(ctx)
+    queue_background(ctx)
     return report, vault_report, chunk_report, stats
+
+
+def queue_background(ctx: Ctx) -> int | None:
+    """Queue the embedding job (when a model is active) and start the background worker.
+    Returns the worker's pid when one was started."""
+    from esworkflow import jobs
+
+    if ctx.config.embed_active:
+        jobs.enqueue(ctx, "embed", "all")
+        jobs.enqueue(ctx, "cards", "all")
+    return jobs.start_background(ctx)
