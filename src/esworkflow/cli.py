@@ -764,6 +764,7 @@ def mistake_add(kind, what, fix, nodes, severity, detected_by, provider) -> None
             detected_by=detected_by,
             session=None,
             provider=provider,
+            use_vectors=True,
         )
     except MemoryInputError as exc:
         fail(str(exc))

@@ -152,9 +152,12 @@ def node_card(ctx, session, target: str, detail: str = "full") -> dict:
         ranked.sort()
         full = {r[3] for r in ranked[:MAX_CARDS_FULL]}
         plan = [(n, "full" if n in full else "brief") for n in ids]
+    from esworkflow.embed.similar import card_detail
+
+    full = card_detail(ctx)
     cards = []
     for node_id, d in plan:
-        card = cache.get(ctx, node_id, d)
+        card = cache.get(ctx, node_id, full if d == "full" else d)
         cards.append({"node_id": node_id, "detail": d, "text": card.text, "tokens": card.tokens})
     from esworkflow import db
 
@@ -303,7 +306,15 @@ def mistake_log(
     from esworkflow.memory.mistakes import log_mistake
 
     result = log_mistake(
-        ctx, kind, what, fix, node_ids or [], severity, detected_by="self", session=session
+        ctx,
+        kind,
+        what,
+        fix,
+        node_ids or [],
+        severity,
+        detected_by="self",
+        session=session,
+        use_vectors=True,
     )
     return {"id": result.id, "lesson_id": result.lesson_id, "lesson_count": result.lesson_count}
 

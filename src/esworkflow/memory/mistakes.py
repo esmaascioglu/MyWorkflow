@@ -87,6 +87,7 @@ def log_mistake(
     detected_by: str,
     session,
     provider: str | None = None,
+    use_vectors: bool = False,
 ) -> MistakeResult:
     what, fix = (what or "").strip(), (fix or "").strip()
     if kind not in KINDS:
@@ -108,9 +109,15 @@ def log_mistake(
     session_id, session_provider = session_parts(session)
     provider = provider or session_provider
     sha = gitutil.head_sha(ctx.root)
+    vector = None
+    if use_vectors:  # MCP and CLI only; the embedding call happens before the transaction
+        from esworkflow.embed.chunks import mistake_text
+        from esworkflow.embed.similar import text_vector
+
+        vector = text_vector(ctx, mistake_text(kind, what, fix))
     with db.transaction(ctx.conn):
         mistake_id = next_id(ctx.conn, "mistakes", "m-", 4)
-        lesson_id, count, status = lessons.match_or_create(ctx, kind, what, ids)
+        lesson_id, count, status = lessons.match_or_create(ctx, kind, what, ids, vector)
         ctx.conn.execute(
             "INSERT INTO mistakes(id, session_id, provider, kind, severity, detected_by, what, "
             "fix, lesson_id, commit_sha, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -176,9 +183,10 @@ def _linked(ctx, node_ids: list[str]) -> list:
     ).fetchall()
 
 
-def for_node(ctx, node_id: str, limit: int = 3) -> list[Mistake]:
+def for_node(ctx, node_id: str, limit: int = 3, *, use_vectors: bool = False) -> list[Mistake]:
     """Mistakes on the node, then on its direct callers and callees; newest first in each
-    group, no duplicates."""
+    group, no duplicates. With `use_vectors` (never in hooks), fill up with mistakes similar by
+    vector to the node's code, marked `similar`."""
     out: list[Mistake] = []
     seen: set[str] = set()
     neighbours = list(dict.fromkeys(query.callers(ctx, node_id) + query.callees(ctx, node_id)))
@@ -190,6 +198,19 @@ def for_node(ctx, node_id: str, limit: int = 3) -> list[Mistake]:
             out.append(_mistake(ctx.conn, row, relation))
             if len(out) >= limit:
                 return out
+    if use_vectors:
+        from esworkflow.embed.similar import similar_mistakes
+
+        for mistake_id, _ in similar_mistakes(ctx, node_id):
+            if mistake_id in seen:
+                continue
+            row = ctx.conn.execute("SELECT * FROM mistakes WHERE id = ?", (mistake_id,)).fetchone()
+            if row is None:
+                continue
+            seen.add(mistake_id)
+            out.append(_mistake(ctx.conn, row, "similar"))
+            if len(out) >= limit:
+                break
     return out
 
 

@@ -35,6 +35,11 @@ def card_hash(text: str) -> str:
 def get_card(ctx, node_id: str, detail: str, cardset: CardSet) -> Card:
     from esworkflow.cards import cache
 
+    if detail == "full":  # a card with vector matches built outside the hook, if still valid
+        vec_card = cache.cached(ctx, node_id, "full-vec")
+        if vec_card is not None:
+            cardset.cache_hits += 1
+            return vec_card
     card, hit = cache.get_with_status(ctx, node_id, detail)
     if hit:
         cardset.cache_hits += 1

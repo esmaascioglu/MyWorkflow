@@ -15,12 +15,14 @@ def nodes_worth_warming(ctx) -> list[str]:
 
 
 def warm_cards(ctx) -> int:
+    from esworkflow.embed.similar import card_detail
     from esworkflow.graph import query
 
+    detail = card_detail(ctx)
     built = 0
     for node_id in nodes_worth_warming(ctx):
         if query.node(ctx, node_id) is None:
             continue
-        cache.get(ctx, node_id, "full")
+        cache.get(ctx, node_id, detail)
         built += 1
     return built

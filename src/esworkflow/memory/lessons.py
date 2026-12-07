@@ -83,8 +83,11 @@ def _paths(conn, branch: str, node_ids: list[str]) -> set[str]:
     return {r[0] for r in rows}
 
 
-def match_or_create(ctx, kind: str, what: str, node_ids: list[str]) -> tuple[str, int, str]:
-    """Join the mistake to a lesson (same kind and a shared node or file) or create one.
+def match_or_create(
+    ctx, kind: str, what: str, node_ids: list[str], vector: list[float] | None = None
+) -> tuple[str, int, str]:
+    """Join the mistake to a lesson (same kind and a shared node or file, or, with `vector`,
+    same kind and a lesson mistake at least 0.80 similar) or create one.
     Returns (lesson id, count, status). Call inside the mistake's transaction."""
     conn, now = ctx.conn, utc_now()
     mine_nodes = set(node_ids)
@@ -97,6 +100,12 @@ def match_or_create(ctx, kind: str, what: str, node_ids: list[str]) -> tuple[str
         if mine_nodes & set(scope) or (mine_paths and mine_paths & _paths(conn, ctx.branch, scope)):
             best = row
             break
+    if best is None and vector is not None:
+        from esworkflow.embed.similar import lesson_match
+
+        match = lesson_match(ctx, kind, vector)
+        if match:
+            best = conn.execute("SELECT * FROM lessons WHERE id = ?", (match,)).fetchone()
     if best is None:
         lesson_id = next_id(conn, "lessons", "L-", 2)
         conn.execute(

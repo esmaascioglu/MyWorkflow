@@ -42,6 +42,19 @@ def get_with_status(ctx, node_id: str, detail: str = "full") -> tuple[Card, bool
     return card, False
 
 
+def cached(ctx, node_id: str, detail: str) -> Card | None:
+    """A cached card only (never builds): used by hooks to reuse a 'full-vec' card."""
+    key = _key(ctx, node_id)
+    row = ctx.conn.execute(
+        "SELECT card_key, text, token_count FROM card_cache WHERE node_id = ? AND branch = ? "
+        "AND detail = ?",
+        (node_id, ctx.branch, detail),
+    ).fetchone()
+    if row is not None and key is not None and row["card_key"] == key:
+        return Card(node_id, row["text"], row["token_count"], "full")
+    return None
+
+
 def get(ctx, node_id: str, detail: str = "full") -> Card:
     return get_with_status(ctx, node_id, detail)[0]
 

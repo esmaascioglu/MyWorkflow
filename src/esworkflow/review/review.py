@@ -180,7 +180,7 @@ def review_start(ctx, session) -> dict:
 
     similar, seen_mistakes = [], set()
     for node_id in live:
-        for m in mistakes.for_node(ctx, node_id, limit=MAX_SIMILAR):
+        for m in mistakes.for_node(ctx, node_id, limit=MAX_SIMILAR, use_vectors=True):
             if m.id in seen_mistakes or len(similar) >= MAX_SIMILAR:
                 continue
             seen_mistakes.add(m.id)
@@ -268,6 +268,7 @@ def _log_once(ctx, session, *, kind, what, fix, node_ids, severity, detected_by)
         severity if severity in mistakes.SEVERITIES else "medium",
         detected_by=detected_by,
         session=session,
+        use_vectors=True,
     )
     return result.id
 

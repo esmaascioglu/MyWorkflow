@@ -130,7 +130,7 @@ def build_card(ctx, node_id: str, detail: str = "full") -> Card:
         line += ", flagged: " + ", ".join(flagged[:3])
     if not add(line):
         return _done(node_id, lines)
-    found = mistakes.for_node(ctx, node_id, limit=3)
+    found = mistakes.for_node(ctx, node_id, limit=3, use_vectors=detail == "full-vec")
     if found:
         if not add("mistakes (last 3):"):
             return _done(node_id, lines)
@@ -139,6 +139,8 @@ def build_card(ctx, node_id: str, detail: str = "full") -> Card:
             on = ""
             if m.relation == "neighbor" and m.node_ids:
                 on = f" (on {m.node_ids[0]})"
+            elif m.relation == "similar":
+                on = " (similar)"
             text = (
                 f"  - {m.id} {m.created_at[:10]} {m.kind}, {m.provider or m.detected_by}: "
                 f"{cut(m.what)}{lesson}{on}"
