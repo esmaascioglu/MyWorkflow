@@ -53,3 +53,5 @@ differently from what a sprint document says. One line each.
 - 2026-12-06 · sprint 2 step 4 · `does` prefers the summary of a vault note written by a person, then a skeleton summary, then the docstring line.
 - 2026-12-06 · sprint 2 step 4 · Card cache rows are also dropped by the index for both ends of every edge it adds or closes, because a card shows callers, callees and tests, which change without the node's own hash changing.
 - 2026-12-06 · sprint 2 step 4 · A flagged neighbour now gets a brief card instead of the sprint 1 one-line note; flagged neighbours whose flag sits on a node already reported directly are still left out.
+- 2026-12-06 · sprint 2 step 6 · A mechanical handoff is not held to the 200-word limit (its `done` list is the changed node ids). Its `in_progress` (the last assistant message) is replaced by a short notice when it looks like a secret.
+- 2026-12-06 · sprint 2 step 6 · The episode summary reads `<handoff goal>: changed N nodes in M files, K mistakes logged`; the goal is `no handoff` when only a mechanical handoff exists. The episode's FTS chunk uses the session id as `ref_id`.
