@@ -41,3 +41,6 @@ differently from what a sprint document says. One line each.
 - 2026-12-06 · step 14 · `from __future__ import ...` is a compiler directive and creates no import edge and no binding.
 - 2026-12-06 · step 14 · `subprocess` (in `gitutil`) and `difflib` (in `graph.query`) are imported lazily, which keeps them off the hook path. Hook latency on the test project after the fix: median 118 ms, p95 152–193 ms (two runs); fixture median 103 ms, p95 112 ms.
 - 2026-12-06 · step 14 · Known limit, counted rather than fixed: calls through module-level instances (`logger.info`, `router.post`, `_cache.get`). Step 5 allows local type inference only. On the test project this is the largest group of unresolved calls; a candidate for a later sprint.
+- 2026-12-06 · sprint 2 step 1 · `db.migrate()` takes an optional `target` version (used by the upgrade test to build a sprint 1 database).
+- 2026-12-06 · sprint 2 step 2 · `sessions.active()` looks for the newest open session of the provider **in the current worktree**, because parallel sessions are meant to run in separate worktrees and linked worktrees share one brain.
+- 2026-12-06 · sprint 2 step 2 · `find_secret` skips a bare 40-character lowercase hex string (a git commit sha), which notes and handoffs mention often; every other long opaque string with letters and digits is still a hit.

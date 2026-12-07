@@ -45,13 +45,9 @@ class GateDecision:
 
 
 def touch_session(ctx, req: EditRequest) -> None:
-    now = utc_now()
-    ctx.conn.execute(
-        "INSERT INTO sessions(id, provider, worktree, branch, started_at, last_seen_at) "
-        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded."
-        "last_seen_at, branch = excluded.branch, worktree = excluded.worktree",
-        (req.session_id, req.provider, str(ctx.root), ctx.branch, now, now),
-    )
+    from esworkflow import sessions
+
+    sessions.touch(ctx, req.session_id, req.provider, Path(req.cwd))
 
 
 def log_hook(
