@@ -4,8 +4,8 @@ every mistake. `review_start` builds the packet, `review_submit` stores the verd
 from __future__ import annotations
 
 import json
-import os
-from pathlib import PurePosixPath
+import re
+from pathlib import Path, PurePosixPath
 
 from esworkflow import db, jsoncap
 from esworkflow.cards.card import review_rules_for
@@ -18,12 +18,18 @@ from esworkflow.timeutil import utc_now
 MAX_TESTS = 20
 MAX_SIMILAR = 5
 VERDICTS = ("holds", "violated", "cannot_tell")
+SUBMIT_SHAPE = (
+    "items [{node_id, invariant, verdict: " + "|".join(VERDICTS) + ", evidence}], "
+    "tests_run [{id, passed: true|false}] (tests you did not run go in skipped), "
+    "skipped [text] and mistakes [{kind, what, fix, node_ids, severity}], where kind is one of "
+    + ", ".join(mistakes.KINDS)
+    + " and severity is one of "
+    + ", ".join(mistakes.SEVERITIES)
+)
 INSTRUCTIONS = (
     "Run the tests. Judge each invariant as holds, violated or cannot_tell, with one line of "
     "evidence. List everything you skipped and every mistake you made. Then call review_submit "
-    "with items [{node_id, invariant, verdict, evidence}], tests_run [{id, passed: true|false}], "
-    "skipped [text] and mistakes [{kind, what, fix, node_ids, severity}], where kind is one of "
-    "missed_caller, broke_invariant, wrong_assumption, skipped_test, scope_creep, other."
+    "with " + SUBMIT_SHAPE + "."
 )
 VENV_PYTHONS = (".venv/bin/python", "venv/bin/python")
 
@@ -48,8 +54,34 @@ def last_change_rowid(ctx, session_id: str) -> int:
     return row[0] or 0
 
 
-def pytest_target(ctx, node_id: str) -> dict | None:
-    """{"id": "<repo path>::<Class>::<test>", "cwd": <source root>, "command": ...}."""
+def project_python(ctx, cwd: str) -> str:
+    """The Python of the project's own environment, as seen from `cwd` (a repo-relative
+    folder): a venv in that folder, then at the worktree root, then in the main worktree (a
+    linked worktree shares the untracked venv of the main one). Else plain `python`."""
+    folder = PurePosixPath(cwd)
+    for candidate in VENV_PYTHONS:
+        if (ctx.root / folder / candidate).exists():
+            return str(PurePosixPath(candidate))
+    up = PurePosixPath(*([".."] * len(folder.parts))) if folder.parts else PurePosixPath(".")
+    for candidate in VENV_PYTHONS:
+        if (ctx.root / candidate).exists():
+            return str(up / candidate)
+    if Path(ctx.main_root) != Path(ctx.root):
+        for candidate in VENV_PYTHONS:
+            if (Path(ctx.main_root) / candidate).exists():
+                return str(Path(ctx.main_root) / candidate)
+    return "python"
+
+
+def mentions(text: str, test_id: str) -> bool:
+    """True when `text` names exactly `test_id`, not a longer id that starts with it."""
+    pattern = r"(?<![\w./:-])" + re.escape(test_id) + r"(?![\w-])(?!\.\w)"
+    return re.search(pattern, text) is not None
+
+
+def pytest_target(ctx, node_id: str, pythons: dict[str, str] | None = None) -> dict | None:
+    """{"id": "<repo path>::<Class>::<test>", "cwd": <source root>, "command": ...}.
+    `pythons` caches `project_python` per folder for one review."""
     info = query.node(ctx, node_id)
     if info is None:
         return None
@@ -69,12 +101,10 @@ def pytest_target(ctx, node_id: str) -> dict | None:
             break
     local = path if cwd == "." else str(PurePosixPath(path).relative_to(cwd))
     selector = "::".join([local, *parts])
-    python = "python"
-    for candidate in VENV_PYTHONS:  # the project's own environment, when it has one
-        if (ctx.root / candidate).exists():
-            python = os.path.relpath(ctx.root / candidate, ctx.root / cwd)
-            break
-    run = f"{python} -m pytest {selector}"
+    pythons = {} if pythons is None else pythons
+    if cwd not in pythons:
+        pythons[cwd] = project_python(ctx, cwd)
+    run = f"{pythons[cwd]} -m pytest {selector}"
     command = run if cwd == "." else f"cd {cwd} && {run}"
     return {"id": "::".join([path, *parts]), "cwd": cwd, "command": command}
 
@@ -124,6 +154,7 @@ def review_start(ctx, session) -> dict:
             invariants.append({"node_id": node_id, "text": rule["text"], "rule_id": rule["id"]})
 
     tests, seen_tests = [], set()
+    pythons: dict[str, str] = {}
     for node_id in [*live, *(a["node_id"] for a in affected)]:
         candidates = query.tests_for(ctx, node_id)
         if query.is_test_function(
@@ -136,7 +167,7 @@ def review_start(ctx, session) -> dict:
             if test_id in seen_tests or len(tests) >= MAX_TESTS:
                 continue
             seen_tests.add(test_id)
-            target = pytest_target(ctx, test_id)
+            target = pytest_target(ctx, test_id, pythons)
             if target:
                 tests.append(target)
 
@@ -185,7 +216,15 @@ def _validate(items, tests_run, skipped, mistake_entries) -> None:
         if item.get("verdict") not in VERDICTS:
             raise MemoryInputError(f"each item needs a verdict: one of {', '.join(VERDICTS)}")
     if not isinstance(tests_run, list) or not all(isinstance(t, dict) for t in tests_run):
-        raise MemoryInputError("tests_run must be a list of objects with id or command")
+        raise MemoryInputError("tests_run must be a list of objects: " + SUBMIT_SHAPE)
+    for test in tests_run:
+        if not isinstance(test.get("id") or test.get("command"), str):
+            raise MemoryInputError("each entry of tests_run needs an id (or command)")
+        if not isinstance(test.get("passed"), bool):
+            raise MemoryInputError(
+                "each entry of tests_run needs passed: true or false; put tests you did not "
+                "run in skipped"
+            )
     if not isinstance(skipped, list):
         raise MemoryInputError("skipped must be a list of strings")
     if not isinstance(mistake_entries, list) or not all(
@@ -195,6 +234,8 @@ def _validate(items, tests_run, skipped, mistake_entries) -> None:
     for m in mistake_entries:
         if m.get("kind") not in mistakes.KINDS:
             raise MemoryInputError(f"each mistake needs a kind: one of {', '.join(mistakes.KINDS)}")
+        if m.get("severity") is not None and m.get("severity") not in mistakes.SEVERITIES:
+            raise MemoryInputError(f"severity must be one of {', '.join(mistakes.SEVERITIES)}")
         if not str(m.get("what") or "").strip():
             raise MemoryInputError("each mistake needs `what`")
 
@@ -246,7 +287,7 @@ def review_submit(ctx, session, items, tests_run, skipped, mistakes_in) -> dict:
         if new_id:
             logged.append(new_id)
     reported_nodes = {n for m in mistakes_in for n in (m.get("node_ids") or [])}
-    reported_text = " ".join(f"{m.get('what', '')} {m.get('fix', '')}" for m in mistakes_in)
+    reported_texts = [f"{m.get('what', '')} {m.get('fix', '')}" for m in mistakes_in]
 
     for item in items:
         if item.get("verdict") != "violated":
@@ -272,11 +313,10 @@ def review_submit(ctx, session, items, tests_run, skipped, mistakes_in) -> dict:
             logged.append(new_id)
 
     for test in tests_run:
-        result_word = str(test.get("result", "")).lower()
-        if test.get("passed") is not False and result_word not in ("failed", "fail", "error"):
+        if test["passed"]:
             continue
-        test_id = str(test.get("id") or test.get("command") or "a test")
-        if test_id in reported_text or any(m["kind"] == "skipped_test" for m in mistakes_in):
+        test_id = str(test.get("id") or test.get("command"))
+        if any(mentions(text, test_id) for text in reported_texts):
             continue
         new_id = _log_once(
             ctx,

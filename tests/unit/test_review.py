@@ -45,7 +45,7 @@ def test_packet(brain, changed):
     assert test_ids[0] == "apps/shop/tests/pricing/test_rules.py::test_floor"
     assert packet["tests"][0]["cwd"] == "apps/shop"
     assert packet["tests"][0]["command"] == (
-        "cd apps/shop && python -m pytest tests/pricing/test_rules.py::test_floor"
+        "cd apps/shop && venv/bin/python -m pytest tests/pricing/test_rules.py::test_floor"
     )
     assert packet["similar_mistakes"] == [
         {"id": "m-0001", "kind": "missed_caller", "what": "old slip"}
@@ -126,19 +126,81 @@ def test_packet_is_capped(brain, changed):
     assert jsoncap.cap({"a": 1}) == {"a": 1}
 
 
-def test_packet_uses_project_venv(brain, changed):
-    venv = brain.repo / "venv" / "bin"
-    venv.mkdir(parents=True)
-    (venv / "python").write_text("")
+def test_project_python_lookup(brain, changed, tmp_path):
+    import shutil
+
+    from tests.conftest import git
+
+    # the fixture keeps its environment in the source root (apps/shop/venv)
+    assert review.project_python(brain.ctx, "apps/shop") == "venv/bin/python"
+    # an environment at the repository root, seen from the source root
+    shutil.rmtree(brain.repo / "apps/shop/venv")
+    (brain.repo / ".venv/bin").mkdir(parents=True)
+    (brain.repo / ".venv/bin/python").write_text("")
+    assert review.project_python(brain.ctx, "apps/shop") == "../../.venv/bin/python"
+    assert review.project_python(brain.ctx, ".") == ".venv/bin/python"
+    # a linked worktree uses the main worktree's untracked environment
+    wt = tmp_path / "wt"
+    git(brain.repo, "worktree", "add", "-q", "-b", "feature", str(wt))
+    import shutil as sh
+
+    sh.rmtree(wt / "apps/shop/venv", ignore_errors=True)
+    from esworkflow.brain import open_ctx
+
+    wctx = open_ctx(wt)
+    found = review.project_python(wctx, "apps/shop")
+    assert found.endswith(".venv/bin/python") and found.startswith("/")
+    wctx.close()
+    shutil.rmtree(brain.repo / ".venv")
+    assert review.project_python(brain.ctx, "apps/shop") == "python"
+
+
+def test_instructions_list_kinds_and_severities(brain, changed):
     packet = review.review_start(brain.ctx, changed)
-    assert packet["tests"][0]["command"].startswith(
-        "cd apps/shop && ../../venv/bin/python -m pytest"
-    )
-    assert "kind is one of missed_caller" in packet["instructions"]
+    for word in (*mistakes_mod.KINDS, *mistakes_mod.SEVERITIES):
+        assert word in packet["instructions"]
 
 
-def test_failed_result_word_counts_as_failed(brain, changed):
+def test_tests_run_shape_is_strict(brain, changed):
+    for bad in (
+        {"id": "t::x", "result": "failed"},
+        {"id": "t::x", "passed": "false"},
+        {"passed": False},
+        {"id": "t::x", "status": "failed"},
+    ):
+        with pytest.raises(MemoryInputError, match="tests_run"):
+            review.review_submit(brain.ctx, changed, [], [bad], [], [])
+    with pytest.raises(MemoryInputError, match="severity"):
+        review.review_submit(
+            brain.ctx, changed, [], [], [], [{"kind": "other", "what": "x", "severity": "critical"}]
+        )
+
+
+def test_each_failed_test_is_logged_unless_named_exactly(brain, changed):
     result = review.review_submit(
-        brain.ctx, changed, [], [{"id": "t::x", "result": "failed"}], [], []
+        brain.ctx,
+        changed,
+        [],
+        [
+            {"id": "tests/a.py::test_x", "passed": False},
+            {"id": "tests/a.py::test_y", "passed": False},
+            {"id": "tests/a.py::test_z", "passed": False},
+        ],
+        [],
+        [
+            {"kind": "skipped_test", "what": "did not fix tests/a.py::test_x_variant"},
+            {"kind": "skipped_test", "what": "left tests/a.py::test_y failing on purpose"},
+        ],
     )
-    assert len(result["mistakes_logged"]) == 1
+    logged = mistakes_mod.get(brain.ctx, result["mistakes_logged"])
+    checks = sorted(m.what for m in logged if m.detected_by == "check")
+    assert checks == [
+        "Test failed and was not fixed: tests/a.py::test_x",
+        "Test failed and was not fixed: tests/a.py::test_z",
+    ]
+
+
+def test_mentions():
+    assert review.mentions("broke tests/a.py::test_x.", "tests/a.py::test_x")
+    assert not review.mentions("tests/a.py::test_x_variant", "tests/a.py::test_x")
+    assert not review.mentions("other/tests/a.py::test_x", "tests/a.py::test_x")

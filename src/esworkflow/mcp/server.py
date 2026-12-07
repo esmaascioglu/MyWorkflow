@@ -11,6 +11,7 @@ from typing import Any
 from mcp.server import MCPServer
 
 from esworkflow.mcp import tools
+from esworkflow.review.review import SUBMIT_SHAPE
 
 mcp = MCPServer(
     "brain",
@@ -112,17 +113,13 @@ def review_start() -> dict[str, Any]:
     return tools.call("review_start")
 
 
-@mcp.tool()
+@mcp.tool(description="Submit the end-of-session review: " + SUBMIT_SHAPE + ".")
 def review_submit(
     items: list[dict[str, Any]] | None = None,
     tests_run: list[dict[str, Any]] | None = None,
     skipped: list[str] | None = None,
     mistakes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Submit the review: items [{node_id, invariant, verdict: holds|violated|cannot_tell,
-    evidence}], tests_run [{id, passed: true|false}], skipped [text] and mistakes [{kind, what,
-    fix, node_ids, severity}] with kind missed_caller, broke_invariant, wrong_assumption,
-    skipped_test, scope_creep or other."""
     return tools.call(
         "review_submit", items=items, tests_run=tests_run, skipped=skipped, mistakes=mistakes
     )
