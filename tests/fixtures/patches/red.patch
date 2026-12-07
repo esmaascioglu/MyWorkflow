@@ -1,0 +1,12 @@
+*** Begin Patch
+*** Update File: apps/shop/shop/api/routes.py
+@@ def get_offer(name, price, segment="retail", region="eu"):
+     item = Item(name, price, segment, region)
+-    m = PriceModel()
++    m = PriceModel()  # model
+     base = m.predict(item)
+@@
+     final = apply_pricing_rules(base.price, segment, region)
+-    return Offer(item=item, price=final)
++    return Offer(item=item, price=round(final, 2))
+*** End Patch

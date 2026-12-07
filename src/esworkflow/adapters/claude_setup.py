@@ -65,10 +65,10 @@ def mcp_config(mcp_executable: Path) -> dict:
     }
 
 
-def hook_command(executable: Path, event: str) -> str:
+def hook_command(executable: Path, event: str, provider: str = "claude") -> str:
     path = str(executable)
     quoted = shlex.quote(path) if any(c.isspace() for c in path) else path
-    return f"{quoted} claude {event}"
+    return f"{quoted} {provider} {event}"
 
 
 SESSION_EVENTS = (

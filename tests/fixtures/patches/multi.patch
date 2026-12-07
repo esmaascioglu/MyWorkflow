@@ -1,0 +1,22 @@
+*** Begin Patch
+*** Update File: apps/shop/shop/pricing/rules.py
+@@ def apply_pricing_rules(price, segment, region):
+     floor = _segment_floor(segment)
+-    price = u.clamp(price, floor, 10_000)
++    price = u.clamp(price, floor, 20_000)
+     price = region_adj(price, region)
+@@ def _segment_floor(segment):
+     """Lowest allowed offer price for a customer segment."""
+-    return SEGMENT_FLOORS[segment]
++    return SEGMENT_FLOORS.get(segment, 0.0)
+*** Add File: apps/shop/shop/pricing/new_rules.py
++def extra():
++    return 1
+*** Delete File: apps/shop/shop/old.py
+*** Update File: apps/shop/shop/utils.py
+*** Move to: apps/shop/shop/helpers.py
+@@
+-def clamp(value, low, high):
++def clamp(value, low, high):  # moved
+*** End of File
+*** End Patch

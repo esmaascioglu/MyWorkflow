@@ -512,5 +512,88 @@ def cc(args: tuple[str, ...]) -> None:
     os.execvp(argv[0], argv)
 
 
+@setup.command("codex")
+def setup_codex_cmd() -> None:
+    """Write .codex/hooks.json and .codex/config.toml (untracked only) and the Codex skills."""
+    from esworkflow.adapters.claude_setup import SetupError
+    from esworkflow.adapters.codex_setup import TRUST_NOTE, setup_codex
+
+    ctx = open_brain()
+    try:
+        result = setup_codex(ctx)
+    except SetupError as exc:
+        fail(str(exc))
+    for path in result.written:
+        click.echo(f"wrote {path}")
+    for path in result.backups:
+        click.echo(f"backup of the previous file: {path}")
+    for path, snippet in result.skipped:
+        click.echo(
+            f"{path} is tracked by git and was not changed. Add this to the user-level "
+            f"file in ~/.codex/ instead:\n{snippet}"
+        )
+    print_skill_report(result.skills)
+    click.echo(TRUST_NOTE)
+
+
+@cli.command(
+    "cx",
+    context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False},
+)
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def cx(args: tuple[str, ...]) -> None:
+    """Start Codex with the brain hooks and MCP server attached."""
+    import os
+
+    from esworkflow.adapters.claude_setup import SetupError
+    from esworkflow.adapters.codex_setup import TRUST_NOTE, cx_argv, has_codex_entry, setup_codex
+
+    ctx = open_brain()
+    if not has_codex_entry(ctx):
+        try:
+            setup_codex(ctx)
+        except SetupError as exc:
+            fail(str(exc))
+        click.echo(TRUST_NOTE, err=True)
+    if shutil.which("codex") is None:
+        fail("the codex command is not on PATH: install the Codex CLI first")
+    argv = cx_argv(list(args))
+    ctx.close()
+    os.execvp(argv[0], argv)
+
+
+@cli.command()
+@click.argument("target", required=False)
+@click.option("--minutes", type=click.IntRange(1, 24 * 60), help="Default: guard.approval_minutes")
+@click.option("--list", "show_list", is_flag=True, help="List recent approvals.")
+def approve(target: str | None, minutes: int | None, show_list: bool) -> None:
+    """Allow one edit of a red-flagged node or file (for clients that cannot ask)."""
+    from esworkflow.graph.query import UnknownTarget
+    from esworkflow.guard import approvals
+
+    ctx = open_brain()
+    if show_list or target is None:
+        rows = approvals.list_approvals(ctx)
+        if not rows:
+            click.echo("no approvals")
+        for a in rows:
+            state = (
+                "active"
+                if a.active
+                else (f"used by {a.used_by_session} at {a.used_at}" if a.used_at else "expired")
+            )
+            click.echo(
+                f"#{a.id} {a.target}  granted {a.granted_at}  expires {a.expires_at}  {state}"
+            )
+        return
+    try:
+        a = approvals.grant(ctx, repo_target(ctx, target), minutes)
+    except UnknownTarget as exc:
+        fail(str(exc))
+    except ValueError as exc:
+        fail(str(exc))
+    click.echo(f"approved one edit of {a.target} until {a.expires_at}")
+
+
 def main() -> None:
     cli()

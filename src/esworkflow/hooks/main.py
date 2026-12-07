@@ -15,7 +15,7 @@ from pathlib import Path
 from esworkflow.paths import find_brain
 
 EVENTS = ("pre-edit", "post-edit", "session-start", "stop", "session-end", "pre-compact")
-PROVIDERS = ("claude",)
+PROVIDERS = ("claude", "codex")
 
 
 def _log_error(brain: Path, provider: str, event: str, payload: dict, started: float) -> None:
@@ -65,9 +65,41 @@ def _debug_payload(brain: Path, event: str, raw: str) -> None:
 
 
 def _adapter(provider: str):
+    if provider == "codex":
+        from esworkflow.hooks import codex
+
+        return codex
     from esworkflow.hooks import claude
 
     return claude
+
+
+def _codex_edit(adapter, event: str, payload: dict, open_ctx, brain: Path) -> str | None:
+    from esworkflow.guard import gates
+
+    requests, paths, parsed = adapter.edit_requests(payload)
+    if not parsed:
+        _debug_payload(brain, f"unparsed-{event}", json.dumps(payload))
+    if not requests:
+        return None
+    ctx = open_ctx(requests[0].cwd, fast=True)
+    try:
+        if event == "pre-edit":
+            approved: set[str] = set()
+            decisions = [gates.pre_edit(ctx, r, approved=approved) for r in requests]
+        else:
+            first = requests[0]
+            decisions = [
+                gates.post_edit(
+                    ctx,
+                    gates.EditRequest(first.session_id, first.provider, first.cwd, p, None, False),
+                )
+                for p in paths
+            ]
+    finally:
+        ctx.close()
+    out = adapter.render(event, adapter.combine(decisions))
+    return json.dumps(out) if out else None
 
 
 def _edit_event(adapter, event: str, payload: dict, open_ctx) -> str | None:
@@ -135,6 +167,8 @@ def run(argv: list[str], stdin: str) -> str | None:
 
         adapter = _adapter(provider)
         if event in ("pre-edit", "post-edit"):
+            if provider == "codex":
+                return _codex_edit(adapter, event, payload, open_ctx, brain)
             return _edit_event(adapter, event, payload, open_ctx)
         session_id, cwd = adapter.session_fields(payload)
         ctx = open_ctx(cwd, fast=True)

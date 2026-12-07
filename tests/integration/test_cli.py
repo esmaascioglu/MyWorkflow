@@ -135,17 +135,5 @@ def test_rules(repo, run):
 
 def test_later_commands_do_not_exist():
     names = set(cli.commands)
-    for later in (
-        "approve",
-        "lesson",
-        "mistake",
-        "handoff",
-        "mem",
-        "report",
-        "bench",
-        "embed",
-        "cx",
-        "backup",
-        "purge",
-    ):
+    for later in ("report", "bench", "embed", "backup", "purge"):  # sprints 3 and 4
         assert later not in names

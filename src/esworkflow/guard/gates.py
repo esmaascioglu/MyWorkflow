@@ -127,9 +127,11 @@ def touched_nodes(ctx, rel: str, old_text: str | None, root: Path) -> list[str]:
 # ---- pre-edit ----------------------------------------------------------------------------
 
 
-def pre_edit(ctx, req: EditRequest) -> GateDecision:
+def pre_edit(ctx, req: EditRequest, *, approved: set[str] | None = None) -> GateDecision:
+    """`approved` is shared by the requests of one hook call (the hunks of one patch): an
+    approval used by the first request also covers the others."""
     start = time.perf_counter()
-    decision = _pre_edit(ctx, req)
+    decision = _pre_edit(ctx, req, approved if approved is not None else set())
     with db.transaction(ctx.conn):
         touch_session(ctx, req)
         log_hook(
@@ -143,7 +145,7 @@ def pre_edit(ctx, req: EditRequest) -> GateDecision:
     return decision
 
 
-def _pre_edit(ctx, req: EditRequest) -> GateDecision:
+def _pre_edit(ctx, req: EditRequest, approved: set[str]) -> GateDecision:
     hit = check_path(ctx, req.file_path, cwd=Path(req.cwd))
     if hit is not None:
         return GateDecision("deny", hit.message, None, [])
@@ -184,6 +186,19 @@ def _pre_edit(ctx, req: EditRequest) -> GateDecision:
         for n, f in indirect
         if f.level == "red"
     ]
+    if reds:
+        red_targets = [n for n, f in [*direct, *indirect] if f.level == "red"]
+        red_targets += [f.node_id for _, f in [*direct, *indirect] if f.level == "red"]
+        candidates = [*touched, *red_targets, rel]
+        if approved & set(candidates):
+            reds = []
+        else:
+            from esworkflow.guard import approvals
+
+            used = approvals.use(ctx, req.session_id, candidates)
+            if used:
+                approved.add(used)
+                reds = []
     if reds:
         reason = " ".join(reds)
         if req.can_ask:

@@ -1,0 +1,7 @@
+*** Begin Patch
+*** Update File: apps/shop/shop/api/routes.py
+@@ def health():
+     """Liveness check."""
+-    return {"status": "ok"}
++    return {"status": "ok", "version": 1}
+*** End Patch
