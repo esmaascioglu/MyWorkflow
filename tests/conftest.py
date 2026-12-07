@@ -63,3 +63,14 @@ def brain(sample_repo: Path):
         yield Brain(repo=sample_repo, db=ctx.conn, config=ctx.config, ctx=ctx)
     finally:
         ctx.conn.close()
+
+
+@pytest.fixture
+def embed_server():
+    from tests.fakes.embed_server import FakeEmbedServer
+
+    server = FakeEmbedServer().start()
+    try:
+        yield server
+    finally:
+        server.stop()
