@@ -207,6 +207,10 @@ class _Run:
             with db.transaction(self.conn):
                 self._apply(to_parse, deleted)
         report.snapshot_id = self.snapshot_id
+        if report.added or report.modified or report.deleted:
+            from esworkflow.vault.stale import detect_stale
+
+            detect_stale(ctx, [*report.added, *report.modified, *report.deleted])
         report.edges_total = self.conn.execute(
             "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL", (ctx.branch,)
         ).fetchone()[0]

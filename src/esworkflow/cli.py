@@ -862,6 +862,59 @@ def mem_sync(force: bool) -> None:
         click.echo(f"  removed {rel} (the file is gone)")
 
 
+@mem.command("stale")
+def mem_stale() -> None:
+    """Notes whose code changed since they were written or verified."""
+    from esworkflow.vault.stale import detect_stale, possibly_outdated, stale_notes
+
+    ctx = open_brain()
+    detect_stale(ctx)
+    notes = stale_notes(ctx)
+    if not notes:
+        click.echo("no stale notes")
+    for n in notes:
+        parts = []
+        if n.changed:
+            parts.append("changed: " + ", ".join(n.changed))
+        if n.missing:
+            parts.append("gone: " + ", ".join(n.missing))
+        click.echo(f"{n.path}: {'; '.join(parts)}")
+    if notes:
+        click.echo(
+            "To clear: update the note, then run es mem verify <note path> to store the "
+            "current hashes."
+        )
+    for claim_id, text, cosine in possibly_outdated(ctx):
+        click.echo(f"possibly outdated ({cosine}): {claim_id}: {text}")
+
+
+@mem.command("verify")
+@click.argument("note_path")
+def mem_verify(note_path: str) -> None:
+    """Store the current hashes of a note's anchors in the note (you checked it is right)."""
+    from esworkflow.vault.files import vault_dir
+    from esworkflow.vault.frontmatter import FrontmatterError
+    from esworkflow.vault.stale import verify_note
+
+    ctx = open_brain()
+    root = vault_dir(ctx)
+    candidate = Path(note_path)
+    if candidate.is_absolute() or candidate.exists():
+        try:
+            rel = candidate.resolve().relative_to(root.resolve()).as_posix()
+        except ValueError:
+            fail(f"{note_path} is not inside {root}")
+    else:
+        rel = note_path.removeprefix(".es/vault/")
+    if not (root / rel).is_file():
+        fail(f"no note {rel} in {root}")
+    try:
+        hashes = verify_note(ctx, rel)
+    except FrontmatterError as exc:
+        fail(f"{rel}: {exc}")
+    click.echo(f"verified {rel}: {len(hashes)} node hash(es) stored")
+
+
 @mem.command("search")
 @click.argument("text")
 @click.option("--limit", default=10, show_default=True, type=click.IntRange(1, 100))
