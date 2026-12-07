@@ -135,7 +135,14 @@ def add_rule(
                 utc_now(),
             ),
         )
+    _invalidate_cards(ctx)
     return rule_id
+
+
+def _invalidate_cards(ctx) -> None:
+    from esworkflow.cards import cache
+
+    cache.invalidate_all(ctx)
 
 
 def remove_rule(ctx, rule_id: str) -> None:
@@ -146,6 +153,7 @@ def remove_rule(ctx, rule_id: str) -> None:
         raise RuleError(f"{rule_id} is a built-in rule and cannot be removed")
     with db.transaction(ctx.conn):
         ctx.conn.execute("DELETE FROM rules WHERE id = ? AND built_in = 0", (rule_id,))
+    _invalidate_cards(ctx)
 
 
 def list_rules(ctx) -> list[dict]:

@@ -30,12 +30,26 @@ def set_flag(ctx, node_id: str, level: str, reason: str, set_by: str) -> None:
             "reason = excluded.reason, set_by = excluded.set_by, set_at = excluded.set_at",
             (node_id, level, reason.strip(), set_by, utc_now()),
         )
+    invalidate_for_flag(ctx, node_id)
 
 
 def remove_flag(ctx, node_id: str) -> bool:
     with db.transaction(ctx.conn):
         cur = ctx.conn.execute("DELETE FROM flags WHERE node_id = ?", (node_id,))
+    invalidate_for_flag(ctx, node_id)
     return cur.rowcount > 0
+
+
+def invalidate_for_flag(ctx, node_id: str) -> None:
+    """A flag shows on the node, on every node it contains, and in the `callers ... flagged`
+    line of their callers; callees show it through their brief neighbour cards."""
+    from esworkflow.cards import cache
+
+    affected = cache.with_descendants(ctx, [node_id])
+    around: list[str] = []
+    for n in affected:
+        around += query.callers(ctx, n) + query.callees(ctx, n)
+    cache.invalidate(ctx, [*affected, *around])
 
 
 def list_flags(ctx) -> list[dict]:
