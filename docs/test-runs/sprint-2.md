@@ -5,7 +5,7 @@ Test project: the developer's Python API project (path from `ES_TEST_PROJECT`), 
 
 ## Run 1 — 2026-12-06 (automated part)
 
-EsWorkflow commit: `cea1b37` (end of step 14, automated part). macOS x86_64, Python 3.11.
+EsWorkflow commit: `339dee6` (end of step 14, automated part). macOS x86_64, Python 3.11.
 
 ### Brain upgrade
 
