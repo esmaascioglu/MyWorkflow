@@ -1,1 +1,348 @@
-"""Placeholder; implemented in a later step of sprint 1."""
+"""Pre-edit and post-edit gates. No knowledge of any client: adapters translate payloads.
+
+Standard library only (the hook path imports this module). Text from source code and notes is
+data: it is shown to the agent, never executed, and never changes a decision.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from esworkflow import db, paths
+from esworkflow.graph import query
+from esworkflow.guard.rules import check_path
+from esworkflow.timeutil import utc_now
+from esworkflow.tokens import tokens
+
+POST_EDIT_BUDGET = 300  # tokens
+
+
+@dataclass
+class EditRequest:
+    session_id: str
+    provider: str  # 'claude'
+    cwd: Path
+    file_path: str  # absolute or relative, as the client sent it
+    old_text: str | None  # the text that will be replaced, when the client provides it
+    can_ask: bool  # True when the client can show a permission prompt
+
+
+@dataclass
+class GateDecision:
+    action: str  # 'allow' | 'ask' | 'deny'
+    reason: str | None  # shown to the developer (ask) or to the agent (deny)
+    context: str | None  # text added to the agent's context
+    node_ids: list[str] = field(default_factory=list)
+    cards: int = 0
+    cache_hits: int = 0
+
+
+# ---- shared helpers ----------------------------------------------------------------------
+
+
+def touch_session(ctx, req: EditRequest) -> None:
+    now = utc_now()
+    ctx.conn.execute(
+        "INSERT INTO sessions(id, provider, worktree, branch, started_at, last_seen_at) "
+        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET last_seen_at = excluded."
+        "last_seen_at, branch = excluded.branch, worktree = excluded.worktree",
+        (req.session_id, req.provider, str(ctx.root), ctx.branch, now, now),
+    )
+
+
+def log_hook(
+    ctx,
+    *,
+    session_id: str | None,
+    provider: str | None,
+    event: str,
+    decision: GateDecision | None,
+    ms: float,
+    error: str | None = None,
+) -> None:
+    context = decision.context if decision else None
+    label = None
+    if decision is not None:
+        # 'none' when the gate let the edit through without saying anything
+        label = "none" if decision.action == "allow" and not context else decision.action
+    ctx.conn.execute(
+        "INSERT INTO hook_log(session_id, provider, event, node_ids, decision, tokens_added, "
+        "cards, cache_hits, ms, error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            session_id,
+            provider,
+            event,
+            json.dumps(decision.node_ids if decision else []),
+            label,
+            tokens(context) if context else 0,
+            decision.cards if decision else 0,
+            decision.cache_hits if decision else 0,
+            ms,
+            error,
+            utc_now(),
+        ),
+    )
+
+
+def rel_path(ctx, req: EditRequest) -> str | None:
+    try:
+        return paths.rel(req.file_path, Path(req.cwd), root=ctx.root)
+    except paths.OutsideRepo:
+        return None
+
+
+def _in_scope(ctx, rel: str) -> bool:
+    from esworkflow.graph.index import in_scope
+
+    return in_scope(ctx, rel)
+
+
+def touched_nodes(ctx, rel: str, old_text: str | None, root: Path) -> list[str]:
+    """Innermost nodes whose lines overlap the one occurrence of `old_text` in the file on
+    disk; all nodes of the file when that cannot be told."""
+    nodes = query.nodes_in_file(ctx, rel)
+    if not nodes:
+        return []
+    all_ids = [n["id"] for n in nodes]
+    if not old_text:
+        return all_ids
+    try:
+        text = (root / rel).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return all_ids
+    index = text.find(old_text)
+    if index == -1 or text.find(old_text, index + 1) != -1:
+        return all_ids
+    first = text.count("\n", 0, index) + 1
+    last = first + old_text.rstrip("\n").count("\n")
+    overlapping = [n for n in nodes if n["start_line"] <= last and n["end_line"] >= first]
+    ids = {n["id"] for n in overlapping}
+    innermost = [
+        n["id"]
+        for n in overlapping
+        if not any(o != n["id"] and o.startswith(n["id"] + ".") for o in ids)
+    ]
+    return innermost or all_ids
+
+
+def build_card(ctx, node_id: str, flags: dict) -> str:
+    info = query.node(ctx, node_id) or {}
+    lines_count = (info.get("end_line") or 0) - (info.get("start_line") or 0) + 1
+    out = [f"[node] {node_id} ({info.get('kind', '?')}, {lines_count} lines)"]
+    flag = query.effective_flag(ctx, node_id, flags)
+    if flag:
+        on = f", set on {flag.node_id}" if flag.node_id != node_id else ""
+        out.append(f"flag: {flag.level} ({flag.reason}{on})")
+    if info.get("doc"):
+        out.append(f"does: {info['doc']}")
+    callers = query.callers(ctx, node_id)
+    flagged = []
+    for caller in callers:
+        f = query.effective_flag(ctx, caller, flags)
+        if f:
+            flagged.append(f"{caller} [{f.level}]")
+    line = f"callers: {len(callers)}"
+    if flagged:
+        line += ", flagged: " + ", ".join(flagged)
+    out.append(line)
+    tests = query.tests_for(ctx, node_id)[:3]
+    out.append("tests: " + (", ".join(tests) if tests else "none found"))
+    return "\n".join(out)
+
+
+def _card_hash(text: str) -> str:
+    return "sha1:" + hashlib.sha1(text.encode("utf-8")).hexdigest()
+
+
+# ---- pre-edit ----------------------------------------------------------------------------
+
+
+def pre_edit(ctx, req: EditRequest) -> GateDecision:
+    start = time.perf_counter()
+    decision = _pre_edit(ctx, req)
+    with db.transaction(ctx.conn):
+        touch_session(ctx, req)
+        log_hook(
+            ctx,
+            session_id=req.session_id,
+            provider=req.provider,
+            event="pre-edit",
+            decision=decision,
+            ms=(time.perf_counter() - start) * 1000,
+        )
+    return decision
+
+
+def _pre_edit(ctx, req: EditRequest) -> GateDecision:
+    hit = check_path(ctx, req.file_path, cwd=Path(req.cwd))
+    if hit is not None:
+        return GateDecision("deny", hit.message, None, [])
+    rel = rel_path(ctx, req)
+    if rel is None or not rel.endswith(".py") or not _in_scope(ctx, rel):
+        return GateDecision("allow", None, None, [])
+
+    touched = touched_nodes(ctx, rel, req.old_text, ctx.root)
+    flags = query.all_flags(ctx)
+    if not touched or not flags:
+        return GateDecision("allow", None, None, touched)
+
+    direct: list[tuple[str, query.Flag]] = []
+    for node_id in touched:
+        f = query.effective_flag(ctx, node_id, flags)
+        if f:
+            direct.append((node_id, f))
+    touched_set = set(touched)
+    neighbours: list[str] = []
+    for node_id in touched:
+        for other in [*query.callers(ctx, node_id), *query.callees(ctx, node_id)]:
+            if other not in touched_set and other not in neighbours:
+                neighbours.append(other)
+    # A neighbour whose flag sits on a node already reported directly (for example a nested
+    # function of a flagged function) adds nothing.
+    covered = {f.node_id for _, f in direct}
+    indirect: list[tuple[str, query.Flag]] = []
+    for node_id in neighbours:
+        f = query.effective_flag(ctx, node_id, flags)
+        if f and f.node_id not in covered:
+            covered.add(f.node_id)
+            indirect.append((node_id, f))
+
+    reds = [f"Red flag on {n}: {f.reason}." + _on(n, f) for n, f in direct if f.level == "red"]
+    reds += [
+        f"This edit affects red-flagged {n}: {f.reason}." + _on(n, f)
+        for n, f in indirect
+        if f.level == "red"
+    ]
+    if reds:
+        reason = " ".join(reds)
+        if req.can_ask:
+            return GateDecision("ask", reason, None, touched)
+        first = next(n for n, f in [*direct, *indirect] if f.level == "red")
+        reason += f" Ask the developer. They can allow one edit with: es approve {first}"
+        return GateDecision("deny", reason, None, touched)
+
+    parts: list[str] = []
+    budget = ctx.config.hook_budget_tokens
+    used = 0
+    cards = cache_hits = 0
+    for node_id, f in direct:
+        if f.level != "orange":
+            continue
+        card = build_card(ctx, node_id, flags)
+        digest = _card_hash(card)
+        row = ctx.conn.execute(
+            "SELECT card_hash FROM session_cards WHERE session_id = ? AND node_id = ?",
+            (req.session_id, node_id),
+        ).fetchone()
+        if row is not None and row["card_hash"] == digest:
+            cache_hits += 1
+            continue
+        if used + tokens(card) > budget:
+            break
+        parts.append(card)
+        used += tokens(card)
+        cards += 1
+        with db.transaction(ctx.conn):
+            ctx.conn.execute(
+                "INSERT INTO session_cards(session_id, node_id, card_hash) VALUES (?, ?, ?) "
+                "ON CONFLICT(session_id, node_id) DO UPDATE SET card_hash = excluded.card_hash",
+                (req.session_id, node_id, digest),
+            )
+    for node_id, f in indirect:
+        if f.level != "orange":
+            continue
+        line = f"Note: {node_id} is flagged orange ({f.reason}) and depends on this code."
+        if used + tokens(line) > budget:
+            break
+        parts.append(line)
+        used += tokens(line)
+    context = "\n\n".join(parts) if parts else None
+    return GateDecision("allow", None, context, touched, cards=cards, cache_hits=cache_hits)
+
+
+def _on(node_id: str, f: query.Flag) -> str:
+    return f" (The flag is set on {f.node_id}.)" if f.node_id != node_id else ""
+
+
+# ---- post-edit ---------------------------------------------------------------------------
+
+
+def post_edit(ctx, req: EditRequest) -> GateDecision:
+    start = time.perf_counter()
+    decision = _post_edit(ctx, req)
+    with db.transaction(ctx.conn):
+        touch_session(ctx, req)
+        log_hook(
+            ctx,
+            session_id=req.session_id,
+            provider=req.provider,
+            event="post-edit",
+            decision=decision,
+            ms=(time.perf_counter() - start) * 1000,
+        )
+    return decision
+
+
+def _post_edit(ctx, req: EditRequest) -> GateDecision:
+    from esworkflow.graph.impact import impact_of_nodes
+    from esworkflow.graph.index import index_files
+
+    rel = rel_path(ctx, req)
+    if rel is None or not rel.endswith(".py") or not _in_scope(ctx, rel):
+        return GateDecision("allow", None, None, [])
+    report = index_files(ctx, [rel], session_id=req.session_id)
+    changes = (
+        [(n, "added") for n in report.added]
+        + [(n, "modified") for n in report.modified]
+        + [(n, "deleted") for n in report.deleted]
+    )
+    if not changes:
+        return GateDecision("allow", None, None, [])
+    with db.transaction(ctx.conn):
+        now = utc_now()
+        for node_id, change in changes:
+            ctx.conn.execute(
+                "INSERT INTO session_changes(session_id, node_id, change, snapshot_id, "
+                "created_at) VALUES (?, ?, ?, ?, ?)",
+                (req.session_id, node_id, change, report.snapshot_id, now),
+            )
+    changed = [n for n, _ in changes]
+    result = impact_of_nodes(ctx, [n for n, c in changes if c != "deleted"], hops=1)
+    flagged = [r for r in result.rows if r.flag and r.direction == "caller"]
+    if not flagged:
+        return GateDecision("allow", None, None, changed)
+    context = _post_context(changed, flagged)
+    return GateDecision("allow", None, context, changed)
+
+
+def _post_context(changed: list[str], flagged) -> str:
+    def render(changed_shown: list[str], items: list[str], more_changed: int, more: int) -> str:
+        head = "Changed: " + ", ".join(changed_shown)
+        if more_changed:
+            head += f" and {more_changed} more"
+        body = "Flagged code that depends on this change: " + ", ".join(items)
+        if more:
+            body += f" and {more} more"
+        return f"{head}.\n{body}.\nCheck these before you continue."
+
+    items = [f"{r.node_id} [{r.flag}: {r.reason}]" for r in flagged]
+    shown_changed, shown_items = list(changed), list(items)
+    text = render(shown_changed, shown_items, 0, 0)
+    while tokens(text) > POST_EDIT_BUDGET and (len(shown_changed) > 1 or len(shown_items) > 1):
+        if len(shown_changed) > 1 and len(shown_changed) >= len(shown_items):
+            shown_changed.pop()
+        else:
+            shown_items.pop()
+        text = render(
+            shown_changed,
+            shown_items,
+            len(changed) - len(shown_changed),
+            len(items) - len(shown_items),
+        )
+    if tokens(text) > POST_EDIT_BUDGET:
+        text = text[: POST_EDIT_BUDGET * 4 - 1] + "…"
+    return text

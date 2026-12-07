@@ -1,0 +1,16 @@
+{
+  "session_id": "sess-edit-1",
+  "transcript_path": "/tmp/transcript.jsonl",
+  "cwd": "{repo}",
+  "permission_mode": "default",
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Edit",
+  "tool_input": {
+    "file_path": "{repo}/apps/shop/shop/pricing/rules.py",
+    "old_string": "    floor = _segment_floor(segment)",
+    "new_string": "    floor = _segment_floor(segment) + 0",
+    "replace_all": false
+  },
+  "tool_response": {"filePath": "{repo}/apps/shop/shop/pricing/rules.py", "success": true},
+  "tool_use_id": "toolu_03"
+}

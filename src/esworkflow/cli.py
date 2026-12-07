@@ -399,5 +399,52 @@ def rule_remove(rule_id: str) -> None:
     click.echo(f"removed {rule_id}")
 
 
+# ---- Claude Code -------------------------------------------------------------------------
+
+
+@cli.group()
+def setup() -> None:
+    """Attach the brain to an agent client."""
+
+
+@setup.command("claude")
+def setup_claude_cmd() -> None:
+    """Write .es/adapters/claude/settings.json and the standing instructions."""
+    from esworkflow.adapters.claude_setup import SetupError, setup_claude
+
+    ctx = open_brain()
+    try:
+        settings, instructions = setup_claude(ctx)
+    except SetupError as exc:
+        fail(str(exc))
+    click.echo(f"wrote {settings}")
+    click.echo(f"wrote {instructions}")
+    click.echo("start Claude Code with the gates attached: es cc")
+
+
+@cli.command(
+    "cc",
+    context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False},
+)
+@click.argument("args", nargs=-1, type=click.UNPROCESSED)
+def cc(args: tuple[str, ...]) -> None:
+    """Start Claude Code with the pre-edit and post-edit gates attached."""
+    import os
+
+    from esworkflow.adapters.claude_setup import SetupError, cc_argv, is_set_up, setup_claude
+
+    ctx = open_brain()
+    if not is_set_up(ctx):
+        try:
+            setup_claude(ctx)
+        except SetupError as exc:
+            fail(str(exc))
+    if shutil.which("claude") is None:
+        fail("the claude command is not on PATH: install Claude Code first")
+    argv = cc_argv(ctx, list(args))
+    ctx.close()
+    os.execvp(argv[0], argv)
+
+
 def main() -> None:
     cli()
