@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from dataclasses import dataclass
 
 from esworkflow.search.fts import Hit, search_chunks
 
@@ -87,18 +88,17 @@ def _neighbours(ctx, node_ids: list[str]) -> dict[str, set[str]]:
     return out
 
 
-def locate(ctx, query: str, k: int = 8, kinds: list[str] | None = None) -> list[Hit]:
-    keyword = search_chunks(ctx, query, LIST_SIZE, kinds)
-    vectors: list[int] = []
-    if (
-        ctx.config.embed_active
-        or ctx.conn.execute("SELECT 1 FROM embed_models WHERE status = 'ready' LIMIT 1").fetchone()
-    ):
-        try:
-            vectors = vector_list(ctx, query, kinds)
-        except Exception as exc:  # noqa: BLE001 - any vector problem means keyword only
-            log.info("vector search unavailable: %s", exc)
-            vectors = []
+@dataclass
+class Ranked:
+    key: str  # node id, or "<kind>:<ref id>" for records without a node
+    score: float
+    source: str  # fts | vec | both
+    row: object  # the best chunk row
+
+
+def rank(ctx, keyword: list[int], vectors: list[int]) -> list[Ranked]:
+    """Fuse two ranked chunk lists, map chunks to nodes (best chunk wins), apply the graph
+    boost. Used by `locate` and by the benchmark."""
     chunk_scores = fuse([keyword, vectors], ctx.config.rrf_k)
     if not chunk_scores:
         return []
@@ -134,19 +134,45 @@ def locate(ctx, query: str, k: int = 8, kinds: list[str] | None = None) -> list[
     node_keys = [key for key in scores if ":" not in key or key.split(":")[0] not in KINDS]
     scores = boost(scores, _neighbours(ctx, node_keys), ctx.config.graph_boost)
 
-    hits: list[Hit] = []
-    for key in sorted(scores, key=lambda key: (-scores[key], key))[:k]:
-        row = rows[best_chunk[key]]
+    out = []
+    for key in sorted(scores, key=lambda key: (-scores[key], key)):
         src = sources[key]
+        out.append(
+            Ranked(
+                key,
+                scores[key],
+                "both" if len(src) == 2 else next(iter(src), "fts"),
+                rows[best_chunk[key]],
+            )
+        )
+    return out
+
+
+def locate(ctx, query: str, k: int = 8, kinds: list[str] | None = None) -> list[Hit]:
+    keyword = search_chunks(ctx, query, LIST_SIZE, kinds)
+    vectors: list[int] = []
+    if (
+        ctx.config.embed_active
+        or ctx.conn.execute("SELECT 1 FROM embed_models WHERE status = 'ready' LIMIT 1").fetchone()
+    ):
+        try:
+            vectors = vector_list(ctx, query, kinds)
+        except Exception as exc:  # noqa: BLE001 - any vector problem means keyword only
+            log.info("vector search unavailable: %s", exc)
+            vectors = []
+    ranked = rank(ctx, keyword, vectors)
+    hits: list[Hit] = []
+    for item in ranked[:k]:
+        row = item.row
         hit = Hit(
             node_id=row["node_id"],
             kind=row["kind"],
             path=row["path"],
             start_line=None,
             summary=None,
-            score=round(scores[key], 6),
+            score=round(item.score, 6),
             ref_id=row["ref_id"],
-            source="both" if len(src) == 2 else next(iter(src), "fts"),
+            source=item.source,
         )
         _describe(ctx, hit, row["text"])
         hits.append(hit)

@@ -152,11 +152,14 @@ def release_lock(ctx) -> None:
 
 def _handlers() -> dict[str, Callable]:
     def embed(ctx, target: str) -> None:
-        from esworkflow.embed.pipeline import embed_pending
+        from esworkflow.embed.pipeline import embed_pending, finish_switch
 
-        report = embed_pending(ctx)
+        key = target[len("use:") :] if target.startswith("use:") else None
+        report = embed_pending(ctx, model_key=key)
         if report.error:
             raise RuntimeError(report.error)
+        if key and report.ready:
+            finish_switch(ctx, key)
 
     def enrich(ctx, target: str) -> None:
         from esworkflow.enrich.job import run_enrich_job

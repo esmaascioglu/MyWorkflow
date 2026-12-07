@@ -161,6 +161,7 @@ def embed_pending(
     chunk_ids: list[int] | None = None,
     model_key: str | None = None,
     client=None,
+    progress=None,
 ) -> EmbedReport:
     """Embed missing or outdated chunks for the active model (or `model_key`). Never raises for
     server or vector problems: they end up in the report."""
@@ -226,6 +227,8 @@ def embed_pending(
             for row, vector in zip(part, vectors, strict=True):
                 _store(ctx, model, row, vector, cache=True)
         report.embedded += len(part)
+        if progress is not None:
+            progress(report.cache_hits + report.embedded, len(rows))
 
     report.pending = len(pending_rows(ctx, key, chunk_ids))
     if chunk_ids is None and report.pending == 0 and report.error is None:
@@ -234,3 +237,37 @@ def embed_pending(
         report.ready = True
     report.seconds = time.perf_counter() - started
     return report
+
+
+def use_model(ctx, key: str, *, inline: bool = False, progress=None) -> EmbedReport | None:
+    """Switch to model `key`: probe, create its table (status `building`), embed everything,
+    mark it ready, set `[embed] active`, drop the old model's table. `locate` keeps using the
+    old model until the new one is ready. Without `inline`, the work goes to a background job."""
+    from esworkflow import jobs
+
+    store.enable(ctx.conn)
+    client = models.client_for(ctx, key)
+    models.register(ctx, key, client.probe())
+    if not inline:
+        jobs.enqueue(ctx, "embed", f"use:{key}")
+        jobs.start_background(ctx)
+        return None
+    report = embed_pending(ctx, model_key=key, client=client, progress=progress)
+    if report.ready:
+        finish_switch(ctx, key)
+    return report
+
+
+def finish_switch(ctx, key: str) -> None:
+    from esworkflow import config as config_mod
+
+    path = ctx.brain / config_mod.CONFIG_NAME
+    config_mod.set_value(path, "embed", "active", key)
+    ctx.config = config_mod.load_file(path)
+    for row in ctx.conn.execute(
+        "SELECT model_key, table_name FROM embed_models WHERE model_key != ?", (key,)
+    ).fetchall():
+        store.drop_table(ctx.conn, row["table_name"])
+        with db.transaction(ctx.conn):
+            ctx.conn.execute("DELETE FROM chunk_vectors WHERE model_key = ?", (row["model_key"],))
+            ctx.conn.execute("DELETE FROM embed_models WHERE model_key = ?", (row["model_key"],))

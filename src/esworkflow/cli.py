@@ -564,6 +564,115 @@ def jobs_stop() -> None:
     click.echo(f"asked worker {pid} to stop" if pid else "no worker is running")
 
 
+# ---- embeddings and benchmark -----------------------------------------------------------
+
+
+@cli.group()
+def embed() -> None:
+    """Embeddings for hybrid search (optional; needs an embedding server)."""
+
+
+@embed.command("run")
+def embed_run() -> None:
+    """Embed every chunk that has no vector for the active model yet."""
+    from esworkflow.embed.pipeline import embed_pending
+
+    ctx = open_brain()
+
+    def progress(done: int, total: int) -> None:
+        click.echo(f"\rembedded {done}/{total}", nl=False, err=True)
+
+    report = embed_pending(ctx, progress=progress)
+    click.echo("", err=True)
+    if report.skipped:
+        click.echo(report.skipped)
+        return
+    click.echo(
+        f"model {report.model}: {report.seen} chunks to do, {report.cache_hits} from "
+        f"cache, {report.embedded} embedded, {report.failed} failed, {report.removed} "
+        f"removed; {report.seconds:.1f}s ({report.per_second:.1f} chunks/s)"
+    )
+    if report.error:
+        fail(f"embedding stopped: {report.error}", EXIT_FAILED)
+
+
+@embed.command("use")
+@click.argument("model_key")
+@click.option("--wait", is_flag=True, help="Embed now instead of in the background.")
+def embed_use(model_key: str, wait: bool) -> None:
+    """Switch to another model from [embed.models]; the old one serves until it is ready."""
+    from esworkflow.embed import store
+    from esworkflow.embed.client import EmbedError
+    from esworkflow.embed.models import ModelError
+    from esworkflow.embed.pipeline import use_model
+
+    ctx = open_brain()
+    try:
+        report = use_model(ctx, model_key, inline=wait)
+    except (ModelError, EmbedError, store.VectorsUnavailable) as exc:
+        fail(str(exc))
+    if report is None:
+        click.echo(f"{model_key}: building in the background; follow it with es status")
+    elif report.ready:
+        click.echo(
+            f"{model_key} is active: {report.embedded} embedded, {report.cache_hits} from cache"
+        )
+    else:
+        fail(f"{model_key} is not ready: {report.error or 'chunks left'}", EXIT_FAILED)
+
+
+@cli.group()
+def bench() -> None:
+    """Benchmarks on your own code."""
+
+
+@bench.command("init")
+def bench_init() -> None:
+    """Write a template eval set to .es/evals/retrieval.jsonl."""
+    from esworkflow.embed.bench import write_template
+
+    ctx = open_brain()
+    try:
+        path = write_template(ctx)
+    except FileExistsError as exc:
+        fail(str(exc))
+    click.echo(f"wrote {path}")
+    click.echo(
+        "Replace the five examples with 30 to 50 real questions from your own work, one "
+        'JSON object per line: {"query": ..., "relevant": [node ids]}.'
+    )
+
+
+@bench.command("embed")
+@click.option("--models", "model_list", required=True, help="Comma-separated model keys.")
+@click.option("--set", "set_path", type=click.Path(path_type=Path), default=None)
+@click.option("--k", "ks", default="5,10", show_default=True)
+@click.option("--keep", is_flag=True, help="Keep the temporary vector tables.")
+def bench_embed(model_list: str, set_path: Path | None, ks: str, keep: bool) -> None:
+    """Recall@k, MRR, latency and throughput of each model in fts, vec and hybrid modes."""
+    from esworkflow.embed import store
+    from esworkflow.embed.bench import run_bench, table_lines
+    from esworkflow.embed.models import ModelError
+
+    ctx = open_brain()
+    try:
+        k_values = tuple(int(k) for k in ks.split(",") if k.strip())
+        result = run_bench(
+            ctx,
+            [m.strip() for m in model_list.split(",") if m.strip()],
+            set_path,
+            k_values,
+            keep=keep,
+        )
+    except (ValueError, ModelError, store.VectorsUnavailable, FileNotFoundError) as exc:
+        fail(str(exc))
+    for line in result.skipped:
+        click.echo(f"skipped {line}")
+    for line in table_lines(result):
+        click.echo(line)
+    click.echo(f"report: {result.report_path}")
+
+
 # ---- memory ------------------------------------------------------------------------------
 
 
