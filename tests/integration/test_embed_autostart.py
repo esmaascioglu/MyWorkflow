@@ -66,6 +66,21 @@ def test_mcp_server_start_asks_for_the_servers(brain, monkeypatch):
     assert calls == [{"wait_seconds": 120}]
 
 
+def test_mcp_server_start_logs_what_it_did(brain, monkeypatch):
+    from esworkflow.embed import server as server_mod
+    from esworkflow.mcp import server as mcp_server
+    from esworkflow.mcp import tools
+
+    monkeypatch.setattr(
+        server_mod, "ensure_running", lambda ctx, keys=None, **kw: ["code: started it"]
+    )
+    monkeypatch.setattr(tools.log, "handlers", [])  # the logger is per process: one brain
+    monkeypatch.setenv("ES_MCP_CWD", str(brain.repo))
+    mcp_server._start_embed_servers()
+    log = (brain.ctx.brain / "logs" / "mcp.log").read_text()
+    assert "embedding server: code: started it" in log
+
+
 def test_mcp_server_start_without_brain_is_quiet(tmp_path, monkeypatch):
     from esworkflow.mcp import server as mcp_server
 

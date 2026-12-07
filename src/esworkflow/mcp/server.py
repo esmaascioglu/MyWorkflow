@@ -135,6 +135,7 @@ def _start_embed_servers() -> None:
         ctx = open_ctx(tools._cwd())
     except Exception:  # noqa: BLE001 - no brain or an unreadable config: nothing to start
         return
+    tools._setup_log(ctx.brain)  # no tool call has opened mcp.log yet
     try:
         for line in ensure_running(ctx, wait_seconds=120):
             tools.log.info("embedding server: %s", line)
