@@ -28,6 +28,7 @@ ATTEMPTS = 3
 @dataclass
 class EnrichReport:
     written: list[str] = field(default_factory=list)
+    unchanged: list[str] = field(default_factory=list)  # the note already says exactly this
     cached: list[str] = field(default_factory=list)  # answer from enrich_cache, no model call
     kept: list[str] = field(default_factory=list)  # a person edited the note
     failed: list[tuple[str, str]] = field(default_factory=list)
@@ -162,18 +163,25 @@ def render_note(ctx, node_id: str, answer: dict) -> tuple[dict, str]:
     return meta, "\n".join(lines) + "\n"
 
 
-def write_note(ctx, node_id: str, answer: dict) -> bool:
-    """Write the enriched note unless a person edited it. True when written."""
+def write_note(ctx, node_id: str, answer: dict) -> str:
+    """Write the enriched note unless a person edited it: 'written', 'unchanged' (the file
+    already holds exactly this text: no write, so its mtime and the sync stay quiet) or
+    'kept'."""
     from esworkflow.vault import frontmatter
     from esworkflow.vault.files import vault_dir, write_atomic
     from esworkflow.vault.sync import sync_vault
 
     rel = note_rel(node_id)
     if not writable(ctx, rel):
-        return False
+        return "kept"
     meta, body = render_note(ctx, node_id, answer)
     text = frontmatter.dump(meta, body)
     path = vault_dir(ctx) / rel
+    try:
+        if path.read_bytes() == text.encode("utf-8"):
+            return "unchanged"
+    except OSError:
+        pass
     write_atomic(path, text)
     anchors = meta["anchors"]
     with db.transaction(ctx.conn):
@@ -198,7 +206,7 @@ def write_note(ctx, node_id: str, answer: dict) -> bool:
             ),
         )
     sync_vault(ctx, force=True, only=[rel])
-    return True
+    return "written"
 
 
 def enrich_node(ctx, node_id: str, report: EnrichReport, runner=None) -> None:
@@ -237,10 +245,10 @@ def enrich_node(ctx, node_id: str, report: EnrichReport, runner=None) -> None:
                 "created_at) VALUES (?, ?, ?, ?)",
                 (info["content_hash"], version, json.dumps(answer), utc_now()),
             )
-    if write_note(ctx, node_id, answer):
-        report.written.append(node_id)
-    else:
-        report.kept.append(node_id)
+    status = write_note(ctx, node_id, answer)
+    {"written": report.written, "unchanged": report.unchanged, "kept": report.kept}[status].append(
+        node_id
+    )
 
 
 def run_enrich(

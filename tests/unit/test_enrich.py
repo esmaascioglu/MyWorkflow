@@ -51,6 +51,18 @@ def test_second_run_uses_the_cache(brain, fake_cmd):
     assert again.calls == 0 and again.cached == [APR] and calls(fake_cmd) == 1
 
 
+def test_cached_rerun_leaves_an_identical_note_alone(brain, fake_cmd):
+    """A re-run with the same answer rewrites nothing: no new mtime for the session-start sync
+    scan to report, no forced re-sync."""
+    job.run_enrich(brain.ctx, node=APR)
+    path = note(brain)
+    before = path.stat().st_mtime_ns
+    again = job.run_enrich(brain.ctx, node=APR)
+    assert again.calls == 0 and again.cached == [APR]
+    assert again.unchanged == [APR] and again.written == []
+    assert path.stat().st_mtime_ns == before
+
+
 def test_edited_note_is_kept(brain, fake_cmd):
     job.run_enrich(brain.ctx, node=APR)
     path = note(brain)

@@ -746,7 +746,8 @@ def enrich_run(max_nodes: int | None, node_id: str | None) -> None:
     ctx = open_brain()
     report = run_enrich(ctx, max_nodes=max_nodes, node=node_id)
     click.echo(
-        f"enrich: {len(report.written)} written, {len(report.cached)} from cache, "
+        f"enrich: {len(report.written)} written, {len(report.unchanged)} unchanged, "
+        f"{len(report.cached)} from cache, "
         f"{len(report.kept)} kept (edited by a person), {len(report.failed)} failed; "
         f"{report.calls} model call(s)"
     )
