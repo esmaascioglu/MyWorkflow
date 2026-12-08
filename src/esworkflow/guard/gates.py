@@ -156,6 +156,9 @@ def _pre_edit(ctx, req: EditRequest, approved: set[str]) -> GateDecision:
     if rel is None or not rel.endswith(".py") or not _in_scope(ctx, rel):
         return GateDecision("allow", None, None, [])
 
+    from esworkflow.graph.index import seed_branch
+
+    seed_branch(ctx)  # a branch the brain has not seen yet gets the graph of an indexed one
     touched = touched_nodes(ctx, rel, req.old_text, ctx.root)
     if not touched:
         return GateDecision("allow", None, None, touched)

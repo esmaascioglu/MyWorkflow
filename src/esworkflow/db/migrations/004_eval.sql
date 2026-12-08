@@ -22,3 +22,6 @@ ALTER TABLE session_cards ADD COLUMN sent_at TEXT;
 
 -- The session budget sums hook_log.tokens_added per session on every pre-edit hook.
 CREATE INDEX idx_hook_log_session ON hook_log(session_id, tokens_added);
+
+-- The pre-edit gate checks on every call whether the branch has an index (seed_branch).
+CREATE INDEX idx_files_branch ON files(branch);

@@ -191,6 +191,39 @@ def _wanted(ctx) -> dict[tuple[str, str, int, str], dict]:
     return wanted
 
 
+_SOURCES = {
+    "mistake": "SELECT 1 FROM mistakes WHERE id = ?",
+    "claim": "SELECT 1 FROM claims WHERE id = ?",
+    "episode": "SELECT 1 FROM episodes WHERE session_id = ? AND summary IS NOT NULL",
+}
+
+
+def _written_meanwhile(conn, key: tuple, branch: str) -> bool:
+    """The wanted chunks are read before the write transaction. A memory record or a node
+    written by another process in between is not in that list, but its source row exists now:
+    its chunk must not be deleted as stale. Only part 0 is protected: a later part of a split
+    text can be stale while its source exists (the text got shorter)."""
+    kind, ref_id, part = key[0], key[1], key[2]
+    if part != 0:
+        return False
+    if kind == "note":
+        sql = (
+            "SELECT 1 FROM notes WHERE id = ? AND status = 'active' "
+            "UNION ALL SELECT 1 FROM docs WHERE doc_id = ?"
+        )
+        return conn.execute(sql, (ref_id, ref_id)).fetchone() is not None
+    if kind == "code":
+        return (
+            conn.execute(
+                "SELECT 1 FROM node_versions WHERE branch = ? AND node_id = ? AND valid_to IS NULL",
+                (branch, ref_id),
+            ).fetchone()
+            is not None
+        )
+    sql = _SOURCES.get(kind)
+    return sql is not None and conn.execute(sql, (ref_id,)).fetchone() is not None
+
+
 def rebuild_chunks(ctx) -> ChunkReport:
     conn = ctx.conn
     report = ChunkReport()
@@ -239,7 +272,9 @@ def rebuild_chunks(ctx) -> ChunkReport:
                 report.updated += 1
             else:
                 report.unchanged += 1
-        for chunk_id, _ in existing.values():
+        for key, (chunk_id, _) in existing.items():
+            if _written_meanwhile(conn, key, ctx.branch):
+                continue
             conn.execute("DELETE FROM chunks WHERE id = ?", (chunk_id,))
             report.deleted += 1
         conn.execute(

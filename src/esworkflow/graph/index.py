@@ -438,7 +438,79 @@ class _Run:
             conn.execute(f"DELETE FROM card_cache WHERE node_id IN ({marks})", chunk)
 
 
+def _has_index(conn, branch: str) -> bool:
+    return (
+        conn.execute("SELECT 1 FROM files WHERE branch = ? LIMIT 1", (branch,)).fetchone()
+        is not None
+        or conn.execute(
+            "SELECT 1 FROM node_versions WHERE branch = ? AND valid_to IS NULL LIMIT 1", (branch,)
+        ).fetchone()
+        is not None
+    )
+
+
+def seed_branch(ctx) -> str | None:
+    """Give a branch the brain has never indexed (a new linked worktree, a new branch) a copy of
+    the current graph of an indexed branch: the main worktree's branch, else the branch with the
+    most files. Without it, the first edit would count every node of the file as added and the
+    pre-edit gate would see no nodes. Files that differ between the branches are found by the
+    hash comparison of the next sync. Returns the source branch when it seeded."""
+    conn = ctx.conn
+    if _has_index(conn, ctx.branch):
+        return None
+    source = None
+    try:
+        main = gitutil.current_branch(Path(ctx.brain).parent)
+        if main != ctx.branch and _has_index(conn, main):
+            source = main
+    except gitutil.GitError:
+        pass
+    if source is None:
+        row = conn.execute(
+            "SELECT branch FROM files WHERE branch != ? GROUP BY branch "
+            "ORDER BY count(*) DESC, branch LIMIT 1",
+            (ctx.branch,),
+        ).fetchone()
+        source = row[0] if row else None
+    if source is None:
+        return None
+    with db.transaction(conn):
+        if _has_index(conn, ctx.branch):  # another process seeded it meanwhile
+            return None
+        snap = conn.execute(
+            "INSERT INTO snapshots(branch, commit_sha, dirty, kind, session_id, author, "
+            "created_at) VALUES (?, ?, 0, 'seed', NULL, ?, ?)",
+            (ctx.branch, gitutil.head_sha(ctx.root), f"seeded from {source}", utc_now()),
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO files(path, branch, content_hash, error, indexed_at) "
+            "SELECT path, ?, content_hash, error, indexed_at FROM files WHERE branch = ?",
+            (ctx.branch, source),
+        )
+        conn.execute(
+            "INSERT INTO node_versions(node_id, branch, content_hash, text, doc, path, "
+            "start_line, end_line, valid_from, valid_to) SELECT node_id, ?, content_hash, text, "
+            "doc, path, start_line, end_line, ?, NULL FROM node_versions "
+            "WHERE branch = ? AND valid_to IS NULL",
+            (ctx.branch, snap, source),
+        )
+        conn.execute(
+            "INSERT INTO edges(branch, source, target, type, key, path, line, valid_from, "
+            "valid_to) SELECT ?, source, target, type, key, path, line, ?, NULL FROM edges "
+            "WHERE branch = ? AND valid_to IS NULL",
+            (ctx.branch, snap, source),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO chunks(kind, ref_id, part, node_id, path, branch, "
+            "content_hash, text, token_count) SELECT kind, ref_id, part, node_id, path, ?, "
+            "content_hash, text, token_count FROM chunks WHERE kind = 'code' AND branch = ?",
+            (ctx.branch, source),
+        )
+    return source
+
+
 def full_index(ctx, *, session_id: str | None = None) -> IndexReport:
+    seed_branch(ctx)
     files = collect_files(ctx)
     present = set(files)
     gone = [p for p in _stored_hashes(ctx) if p not in present]
@@ -448,6 +520,7 @@ def full_index(ctx, *, session_id: str | None = None) -> IndexReport:
 def index_files(ctx, rel_paths: list[str], *, session_id: str | None = None) -> IndexReport:
     """Incremental index of the given repo-relative paths. Paths outside the scope are ignored;
     paths that no longer exist on disk are treated as deleted."""
+    seed_branch(ctx)
     candidates, deleted = [], []
     for rel_path in dict.fromkeys(rel_paths):
         if not in_scope(ctx, rel_path):
@@ -462,6 +535,7 @@ def index_files(ctx, rel_paths: list[str], *, session_id: str | None = None) -> 
 def sync_with_git(ctx) -> IndexReport:
     """Catch up when hooks did not run: hash every file under the scope (no parsing) and index
     the ones that differ from the stored hashes."""
+    seed_branch(ctx)
     stored = _stored_hashes(ctx)
     files = collect_files(ctx)
     differing = []
