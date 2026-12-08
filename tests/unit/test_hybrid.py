@@ -79,9 +79,43 @@ def test_both_lists_and_fallback_when_server_down(brain, embed_server):
     hybrid_hits = hybrid.locate(brain.ctx, "offer price floor segment", k=5)
     assert any(h.source == "both" for h in hybrid_hits)
     embed_server.stop()
-    down = hybrid.locate(brain.ctx, "offer price floor segment", k=5)
+    # a query embedded before still has its vector (query cache); a new one falls back
+    cached = hybrid.locate(brain.ctx, "offer price floor segment", k=5)
+    assert [h.node_id for h in cached] == [h.node_id for h in hybrid_hits]
+    down = hybrid.locate(brain.ctx, "segment floor of an offer price", k=5)
     brain.ctx.config.raw["embed"]["active"] = ""
     brain.db.execute("UPDATE embed_models SET status = 'building'")
-    keyword = hybrid.locate(brain.ctx, "offer price floor segment", k=5)
+    keyword = hybrid.locate(brain.ctx, "segment floor of an offer price", k=5)
     assert [h.node_id or h.ref_id for h in down] == [h.node_id or h.ref_id for h in keyword]
     assert all(h.source == "fts" for h in down)
+
+
+@pytest.mark.skipif(not store.available()[0], reason="sqlite-vec cannot load")
+def test_query_embedding_cache(brain, embed_server, monkeypatch):
+    from esworkflow.embed import pipeline, query_cache
+    from esworkflow.search.hybrid import locate
+
+    use_fake_model(brain, embed_server)
+    pipeline.embed_pending(brain.ctx)
+    before = embed_server.requests
+    first = locate(brain.ctx, "segment floor price", k=5)
+    assert embed_server.requests == before + 1
+    again = locate(brain.ctx, "  Segment   FLOOR price ", k=5)  # same normalized query
+    assert embed_server.requests == before + 1
+    assert [h.node_id for h in again] == [h.node_id for h in first]
+    rows = brain.db.execute("SELECT count(*) FROM query_cache").fetchone()[0]
+    assert rows == 1
+    # a different query prefix is a different key: the old vector is not reused
+    from esworkflow import config as config_mod
+
+    config_mod.set_value(brain.repo / ".es/config.toml", "embed.models.fake", "query_prefix", "q: ")
+    brain.ctx.config = config_mod.load_file(brain.repo / ".es/config.toml")
+    locate(brain.ctx, "segment floor price", k=5)
+    assert embed_server.requests == before + 2
+    # only the most recently used rows are kept
+    monkeypatch.setattr(query_cache, "MAX_ROWS", 2)
+    for q in ("alpha", "beta", "gamma"):
+        query_cache.put(brain.ctx, "fake", q, [0.1] * 64)
+    assert brain.db.execute("SELECT count(*) FROM query_cache").fetchone()[0] == 2
+    assert query_cache.get(brain.ctx, "fake", "gamma") is not None
+    assert query_cache.get(brain.ctx, "fake", "alpha") is None

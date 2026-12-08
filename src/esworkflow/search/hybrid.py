@@ -70,7 +70,7 @@ def _model_kinds(ctx, kinds: list[str] | None) -> dict[str, list[str]]:
 def vector_lists(ctx, query: str, kinds: list[str] | None) -> list[list[int]]:
     """One list of chunk ids per model, ranked by vector distance. A model that cannot answer
     (server down, no vectors) is left out; the others still count."""
-    from esworkflow.embed import models, pipeline, store
+    from esworkflow.embed import models, pipeline, query_cache, store
     from esworkflow.embed.client import EmbedClient
 
     plan = _model_kinds(ctx, kinds)
@@ -81,15 +81,18 @@ def vector_lists(ctx, query: str, kinds: list[str] | None) -> list[list[int]]:
     lists = []
     for key, model_kinds in plan.items():
         model = models.get(ctx, key)
-        try:
-            cfg = models.model_config(ctx, key)
-            client = EmbedClient(
-                cfg, timeout=min(QUERY_TIMEOUT, ctx.config.embed_timeout), retry_waits=()
-            )
-            vector = client.embed([query], as_query=True)[0]
-        except Exception as exc:  # noqa: BLE001 - this model is skipped, keyword still works
-            log.info("vector search with %s unavailable: %s", key, exc)
-            continue
+        vector = query_cache.get(ctx, key, query)
+        if vector is None:
+            try:
+                cfg = models.model_config(ctx, key)
+                client = EmbedClient(
+                    cfg, timeout=min(QUERY_TIMEOUT, ctx.config.embed_timeout), retry_waits=()
+                )
+                vector = client.embed([query], as_query=True)[0]
+            except Exception as exc:  # noqa: BLE001 - this model is skipped, keyword still works
+                log.info("vector search with %s unavailable: %s", key, exc)
+                continue
+            query_cache.put(ctx, key, query, vector)
         found: list[tuple[float, int]] = []
         for kind in model_kinds:
             found += [

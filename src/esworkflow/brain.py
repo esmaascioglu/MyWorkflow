@@ -146,8 +146,8 @@ def graph_json_path(ctx: Ctx) -> Path:
 
 def clear_for_rebuild(ctx: Ctx, *, drop_caches: bool = False) -> None:
     """`es index --rebuild`: clear the parse cache, the card cache and the vectors (rebuilt
-    from `embed_cache` without model calls). `drop_caches` also clears the embedding and
-    enrichment caches."""
+    from `embed_cache` without model calls). `drop_caches` also clears the embedding, query
+    embedding and enrichment caches."""
     with db.transaction(ctx.conn):
         ctx.conn.execute("DELETE FROM files WHERE branch = ?", (ctx.branch,))
         ctx.conn.execute("DELETE FROM card_cache")
@@ -155,6 +155,7 @@ def clear_for_rebuild(ctx: Ctx, *, drop_caches: bool = False) -> None:
         if drop_caches:
             ctx.conn.execute("DELETE FROM embed_cache")
             ctx.conn.execute("DELETE FROM enrich_cache")
+            ctx.conn.execute("DELETE FROM query_cache")
     rows = ctx.conn.execute("SELECT model_key, dim, table_name FROM embed_models").fetchall()
     if not rows:
         return

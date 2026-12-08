@@ -117,8 +117,15 @@ def test_rebuild_keeps_embedding_cache(brain, embed_server):
     assert brain.db.execute("SELECT count(*) FROM embed_cache").fetchone()[0] == cached
     report = pipeline.embed_pending(brain.ctx)
     assert report.embedded == 0 and report.cache_hits > 0 and embed_server.requests == requests
+    from esworkflow.search.hybrid import locate
+
+    found = [h.node_id for h in locate(brain.ctx, "segment floor", k=5)]
+    assert brain.db.execute("SELECT count(*) FROM query_cache").fetchone()[0] > 0
     refresh(brain.ctx, rebuild=True, drop_caches=True)
     assert brain.db.execute("SELECT count(*) FROM embed_cache").fetchone()[0] == 0
+    assert brain.db.execute("SELECT count(*) FROM query_cache").fetchone()[0] == 0
+    pipeline.embed_pending(brain.ctx)
+    assert [h.node_id for h in locate(brain.ctx, "segment floor", k=5)] == found
 
 
 def test_drop_caches_needs_rebuild(brain, monkeypatch):

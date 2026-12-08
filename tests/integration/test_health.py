@@ -12,7 +12,7 @@ from esworkflow.timeutil import utc_now
 
 def test_healthy_brain(brain):
     h = health(brain.ctx, {"vectors_available": None})
-    assert h["problems"] == [] and h["schema_version"] == h["schema_latest"] == 4
+    assert h["problems"] == [] and h["schema_version"] == h["schema_latest"] == 5
 
 
 def test_problems_and_fixes(brain, monkeypatch):
@@ -50,7 +50,7 @@ def test_problems_and_fixes(brain, monkeypatch):
     assert all(p["fix"] for p in h["problems"])
     monkeypatch.chdir(brain.repo)
     out = CliRunner().invoke(cli, ["status"], catch_exceptions=False)
-    assert "health: schema 4" in out.output and "3 problem(s)" in out.output
+    assert "health: schema 5" in out.output and "3 problem(s)" in out.output
     assert "fix: es jobs run (takes over the stale lock)" in out.output
     data = json.loads(CliRunner().invoke(cli, ["status", "--json"]).output)
     assert len(data["health"]["problems"]) == 3
