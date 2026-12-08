@@ -89,18 +89,22 @@ def run_model(ctx, prompt: str) -> str:
 
 
 def select_nodes(ctx, max_nodes: int) -> list[str]:
-    """Flagged nodes first, then internal functions, methods and classes by number of callers."""
+    """Flagged nodes first, then internal functions, methods and classes by number of callers.
+    Code in test files is left out: its helpers have many callers (the tests) but describing
+    them is not worth a model call."""
     flagged = [r[0] for r in ctx.conn.execute("SELECT node_id FROM flags ORDER BY node_id")]
     flagged = [n for n in flagged if query.node(ctx, n) is not None]
     rows = ctx.conn.execute(
-        "SELECT nv.node_id, (SELECT count(DISTINCT e.source) FROM edges e WHERE e.branch = "
-        "nv.branch AND e.target = nv.node_id AND e.type = 'calls' AND e.valid_to IS NULL) AS c "
+        "SELECT nv.node_id, nv.path, (SELECT count(DISTINCT e.source) FROM edges e "
+        "WHERE e.branch = nv.branch AND e.target = nv.node_id AND e.type = 'calls' "
+        "AND e.valid_to IS NULL) AS c "
         "FROM node_versions nv JOIN nodes n ON n.id = nv.node_id WHERE nv.branch = ? "
         "AND nv.valid_to IS NULL AND n.kind IN ('function', 'method', 'class') "
         "ORDER BY c DESC, nv.node_id",
         (ctx.branch,),
     ).fetchall()
-    ordered = list(dict.fromkeys([*flagged, *(r[0] for r in rows)]))
+    ranked = [r[0] for r in rows if not query.is_test_file(r["path"])]
+    ordered = list(dict.fromkeys([*flagged, *ranked]))
     return ordered[:max_nodes]
 
 

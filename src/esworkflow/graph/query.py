@@ -127,6 +127,10 @@ def effective_flag(ctx, node_id: str, flags: dict | None = None) -> Flag | None:
     return best
 
 
+def is_test_file(path: str | None) -> bool:
+    return bool(path) and bool(_TEST_FILE.search(path))
+
+
 def is_test_function(node_id: str, kind: str, path: str | None) -> bool:
     if kind not in ("function", "method") or not path:
         return False

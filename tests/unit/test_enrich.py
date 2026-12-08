@@ -144,3 +144,22 @@ def test_api_keys_never_reach_the_command(brain, monkeypatch):
     assert env.get("PATH")
     brain.ctx.config.raw["enrich"] = {"allow_api_key": True}
     assert job.child_env(brain.ctx)["ANTHROPIC_API_KEY"] == "sk-test-not-real"
+
+
+def test_select_nodes_skips_helpers_in_test_files(brain):
+    """A helper in a test file is called by every test, so by caller count it outranks the code
+    under test. Found on the test project: 4 of the 20 nodes picked were test helpers."""
+    from esworkflow.graph.index import index_files
+
+    rel = "apps/shop/tests/pricing/test_many.py"
+    tests = "".join(f"def test_{i}():\n    assert make_item()\n\n\n" for i in range(12))
+    (brain.repo / rel).write_text("def make_item():\n    return 1\n\n\n" + tests)
+    index_files(brain.ctx, [rel])
+    callers = brain.db.execute(
+        "SELECT count(*) FROM edges WHERE target LIKE '%test_many.make_item' AND type = 'calls' "
+        "AND valid_to IS NULL"
+    ).fetchone()[0]
+    assert callers == 12  # the helper really is the most-called node
+    picked = job.select_nodes(brain.ctx, 50)
+    assert picked and not any(n.endswith("test_many.make_item") for n in picked)
+    assert not any("test_many" in n for n in picked)
