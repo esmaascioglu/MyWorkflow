@@ -177,6 +177,10 @@ def _handlers() -> dict[str, Callable]:
         report = embed_pending(ctx)
         if report.error:
             raise RuntimeError(report.error)
+        if report.ready:
+            from esworkflow.brain import record_embeddings_complete
+
+            record_embeddings_complete(ctx)
 
     def enrich(ctx, target: str) -> None:
         from esworkflow.enrich.job import run_enrich_job

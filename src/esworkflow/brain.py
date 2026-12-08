@@ -76,9 +76,11 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
     from esworkflow.graph.export import export_graph
     from esworkflow.graph.index import full_index
     from esworkflow.search.fts import rebuild_chunks
+    from esworkflow.timeutil import utc_now
     from esworkflow.vault.skeleton import write_skeleton
     from esworkflow.vault.sync import sync_vault
 
+    started_at = utc_now()
     cwd = Path(cwd)
     root = paths.worktree_root(cwd)
     brain = paths.brain_dir(cwd)
@@ -122,6 +124,7 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
     t0 = time.perf_counter()
     chunk_report = rebuild_chunks(ctx)
     stages["chunks"] = time.perf_counter() - t0
+    write_init_timings(ctx, stages, started_at)
     queue_background(ctx)
     return InitResult(
         ctx=ctx,
@@ -185,6 +188,51 @@ def refresh(ctx: Ctx, *, rebuild: bool = False, drop_caches: bool = False):
     chunk_report = rebuild_chunks(ctx)
     queue_background(ctx)
     return report, vault_report, chunk_report, stats
+
+
+INIT_TIMINGS = "init_timings"
+
+
+def write_init_timings(ctx: Ctx, stages: dict[str, float], started_at: str) -> None:
+    """Stage seconds of the last `es init` in `meta.init_timings`. `embeddings` stays null until
+    the background worker has embedded every chunk (or forever when no model is configured)."""
+    import json
+
+    value = {"started_at": started_at, **{k: round(v, 3) for k, v in stages.items()}}
+    value["embeddings"] = None
+    with db.transaction(ctx.conn):
+        ctx.conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (INIT_TIMINGS, json.dumps(value)),
+        )
+
+
+def read_init_timings(ctx: Ctx) -> dict | None:
+    import json
+
+    row = ctx.conn.execute("SELECT value FROM meta WHERE key = ?", (INIT_TIMINGS,)).fetchone()
+    try:
+        return json.loads(row[0]) if row else None
+    except ValueError:
+        return None
+
+
+def record_embeddings_complete(ctx: Ctx) -> None:
+    """Called by the worker when every chunk has its vectors: the seconds from the start of the
+    last `es init` until now, written once."""
+    import json
+    from datetime import UTC, datetime
+
+    timings = read_init_timings(ctx)
+    if not timings or timings.get("embeddings") is not None:
+        return
+    started = datetime.strptime(timings["started_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    timings["embeddings"] = round((datetime.now(UTC) - started).total_seconds(), 1)
+    with db.transaction(ctx.conn):
+        ctx.conn.execute(
+            "UPDATE meta SET value = ? WHERE key = ?", (json.dumps(timings), INIT_TIMINGS)
+        )
 
 
 def queue_background(ctx: Ctx) -> int | None:

@@ -1,4 +1,7 @@
+import sqlite3
 import stat
+
+import pytest
 
 from esworkflow import db
 
@@ -7,7 +10,7 @@ def test_fresh_database_migrates_to_latest(tmp_path):
     brain = tmp_path / ".es"
     db.create_brain_folder(brain)
     conn = db.open_brain_db(brain)
-    assert db.schema_version(conn) == 3
+    assert db.schema_version(conn) == 4
     tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"nodes", "node_versions", "edges", "flags", "rules", "chunks", "hook_log"} <= tables
     rules = {r["id"]: r for r in conn.execute("SELECT * FROM rules")}
@@ -17,9 +20,9 @@ def test_fresh_database_migrates_to_latest(tmp_path):
 
 def test_migrate_twice_changes_nothing(tmp_path):
     conn = db.connect(tmp_path / "brain.db")
-    assert db.migrate(conn) == 3
+    assert db.migrate(conn) == 4
     before = conn.execute("SELECT * FROM rules ORDER BY id").fetchall()
-    assert db.migrate(conn) == 3
+    assert db.migrate(conn) == 4
     after = conn.execute("SELECT * FROM rules ORDER BY id").fetchall()
     assert [tuple(r) for r in before] == [tuple(r) for r in after]
     assert conn.execute("SELECT count(*) FROM meta").fetchone()[0] == 1
@@ -80,8 +83,8 @@ def test_sprint1_database_migrates_to_latest_without_losing_rows(tmp_path):
         "INSERT INTO flags(node_id, level, reason, set_by, set_at) "
         "VALUES ('a.b', 'red', 'r', 'cli', 't')"
     )
-    assert db.migrate(conn) == 3
-    assert db.schema_version(conn) == 3
+    assert db.migrate(conn) == 4
+    assert db.schema_version(conn) == 4
     row = conn.execute("SELECT * FROM sessions WHERE id = 's1'").fetchone()
     assert row["provider"] == "claude" and row["last_message"] is None
     assert conn.execute("SELECT count(*) FROM flags").fetchone()[0] == 1
@@ -111,9 +114,26 @@ def test_sprint2_database_migrates_to_version_3(tmp_path):
         "INSERT INTO notes(id, kind, text, source, created_at) "
         "VALUES ('n-0001', 'stated', 'a fact', 'developer', 't')"
     )
-    assert db.migrate(conn) == 3
+    assert db.migrate(conn) == 4
     row = conn.execute("SELECT * FROM docs").fetchone()
     assert row["doc_id"] == "d1" and row["mtime"] is None and row["frontmatter"] is None
     assert conn.execute("SELECT count(*) FROM notes").fetchone()[0] == 1
     tables = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"embed_models", "embed_cache", "chunk_vectors", "enrich_cache", "jobs"} <= tables
+
+
+def test_sprint3_database_migrates_to_version_4(tmp_path):
+    conn = db.connect(tmp_path / "brain.db")
+    assert db.migrate(conn, target=3) == 3
+    conn.execute(
+        "INSERT INTO handoffs(session_id, provider, goal, created_at) "
+        "VALUES ('s', 'claude', 'g', 't')"
+    )
+    assert db.migrate(conn) == 4
+    assert conn.execute("SELECT rating FROM handoffs").fetchone()[0] is None
+    conn.execute(
+        "INSERT INTO test_runs(rule_id, trigger, passed, seconds, created_at) "
+        "VALUES ('r-001', 'check', 1, 0.5, 't')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE handoffs SET rating = 'meh'")

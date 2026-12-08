@@ -103,3 +103,19 @@ def test_job_that_keeps_stopping_its_worker_fails(brain):
     rows = {r["id"]: r for r in jobs.list_jobs(brain.ctx)}
     assert rows[poison]["state"] == "failed" and "stopped during this job" in rows[poison]["error"]
     assert rows[other]["state"] == "queued"
+
+
+@pytest.mark.skipif(not store.available()[0], reason="sqlite-vec cannot load")
+def test_init_timings_record_graph_stages_and_embeddings(brain, embed_server):
+    from esworkflow.brain import read_init_timings
+
+    timings = read_init_timings(brain.ctx)
+    assert set(timings) >= {"started_at", "graph", "skeleton", "chunks", "embeddings"}
+    assert timings["graph"] >= 0 and timings["embeddings"] is None
+    use_fake_model(brain, embed_server)
+    jobs.enqueue(brain.ctx, "embed", "all")
+    report = jobs.run_worker(brain.ctx)
+    assert report.done == 1
+    done = read_init_timings(brain.ctx)
+    assert done["embeddings"] is not None and done["embeddings"] >= 0
+    assert done["graph"] == timings["graph"]
