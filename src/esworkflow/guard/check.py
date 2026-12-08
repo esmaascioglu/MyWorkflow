@@ -26,6 +26,7 @@ class CheckItem:
     status: str  # ok | fail | warn | info
     details: list[str] = field(default_factory=list)
     nodes: list[str] = field(default_factory=list)  # nodes behind a failure
+    mistake_kind: str = "other"  # logged for the sessions behind a failure at commit time
 
 
 @dataclass
@@ -78,7 +79,13 @@ def _changed_nodes(ctx, files: list[str], staged: bool) -> tuple[list[str], list
 
 
 def run_check(
-    ctx, target: str | None = None, *, staged: bool = False, strict: bool = False
+    ctx,
+    target: str | None = None,
+    *,
+    staged: bool = False,
+    strict: bool = False,
+    run_tests: bool = True,
+    runner=None,
 ) -> CheckReport:
     items: list[CheckItem] = []
 
@@ -140,6 +147,8 @@ def run_check(
 
     syntax_item = CheckItem("syntax", WARN if broken else OK, broken)
     items.append(syntax_item)
+    if run_tests:
+        items.append(_test_item(ctx, files, changed, staged, runner))
     items.append(_stale_item(ctx, changed))
     items.append(fresh)
     report = CheckReport(items=items, files=files, changed_nodes=changed, strict=strict)
@@ -178,7 +187,7 @@ def log_for_sessions(ctx, report: CheckReport) -> list[str]:
             known = query.current_ids(ctx, r["nodes"].split(","))
             result = mistakes.log_mistake(
                 ctx,
-                "other",
+                item.mistake_kind,
                 what,
                 "",
                 sorted(known),
@@ -238,6 +247,48 @@ def install_pre_commit(cwd: Path, executable: str | None = None) -> HookInstall:
     hook.write_text(f"#!/bin/sh\n{HOOK_MARKER}\n{line}\n", encoding="utf-8")
     os.chmod(hook, 0o755)
     return HookInstall(True, hook, f"installed {hook}", line)
+
+
+def _test_item(ctx, files, changed, staged: bool, runner=None) -> CheckItem:
+    """Run the test rules that apply to the changes. A failing `block` rule fails the check, a
+    failing `warn` rule warns. The item names the changed nodes each failing rule covers, so a
+    failure at commit time is logged for the sessions that touched them."""
+    import subprocess
+
+    from esworkflow.guard import testrules
+    from esworkflow.guard.rules import rule_applies
+
+    item = CheckItem("test rules", OK, mistake_kind="broke_invariant")
+    trigger = "pre-commit" if staged else "check"
+    runs = testrules.run_applicable(
+        ctx, files, changed, trigger=trigger, runner=runner or subprocess.run
+    )
+    rules = {r["id"]: r for r in testrules.applicable(ctx, files, changed)} if runs else {}
+    passed_lines: list[str] = []
+    for run in runs:  # failures first: the first detail names the mistake at commit time
+        line = (
+            f"{run.rule_id} ({run.severity}): {run.command} in {run.cwd}: {run.message} "
+            f"({run.seconds:.1f} s)"
+        )
+        if run.passed:
+            passed_lines.append(line)
+            continue
+        item.details.append(line)
+        item.details += [f"    {out}" for out in run.output_tail.splitlines()[-5:]]
+        if run.severity == "block":
+            item.status = FAIL
+        elif item.status != FAIL:
+            item.status = WARN
+        rule = rules.get(run.rule_id)
+        for node_id in changed:
+            info = query.node(ctx, node_id)
+            node_files = [info["path"]] if info and info.get("path") else []
+            if rule and rule_applies(
+                rule, node_files, [node_id], lambda n: query.ancestors(ctx, n)
+            ):
+                item.nodes.append(node_id)
+    item.details += passed_lines
+    return item
 
 
 def _stale_item(ctx, changed: list[str]) -> CheckItem:

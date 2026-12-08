@@ -131,8 +131,9 @@ def match_or_create(
     return best["id"], count, status
 
 
-def accept(ctx, lesson_id: str) -> str:
-    """Create the review rule of a lesson. CLI only. Returns the rule id."""
+def accept(ctx, lesson_id: str, *, test_spec: dict | None = None) -> str:
+    """Create the rule of a lesson: a review rule, or with `test_spec` (`command`, `cwd`) a test
+    rule bound to the lesson's nodes. CLI only. Returns the rule id."""
     from esworkflow.guard import rules
 
     lesson = get(ctx, lesson_id)
@@ -147,14 +148,18 @@ def accept(ctx, lesson_id: str) -> str:
         "severity": "warn",
     }
     with db.transaction(ctx.conn):
-        rule_id = rules.add_rule(
-            ctx,
-            proposal["text"],
-            "review",
-            {"nodes": proposal.get("nodes", [])},
-            proposal.get("severity", "warn"),
-            promoted_from_lesson=lesson_id,
-        )
+        if test_spec is not None:
+            spec = {**test_spec, "nodes": test_spec.get("nodes") or proposal.get("nodes", [])}
+            kind, severity = "test", test_spec.get("severity") or "block"
+        else:
+            spec = {"nodes": proposal.get("nodes", [])}
+            kind, severity = "review", proposal.get("severity", "warn")
+        try:
+            rule_id = rules.add_rule(
+                ctx, proposal["text"], kind, spec, severity, promoted_from_lesson=lesson_id
+            )
+        except rules.RuleError as exc:
+            raise MemoryInputError(str(exc)) from exc
         ctx.conn.execute(
             "UPDATE lessons SET status = 'accepted', promoted_to = ? WHERE id = ?",
             (rule_id, lesson_id),

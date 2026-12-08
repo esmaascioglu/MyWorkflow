@@ -20,14 +20,16 @@ MAX_SIMILAR = 5
 VERDICTS = ("holds", "violated", "cannot_tell")
 SUBMIT_SHAPE = (
     "items [{node_id, invariant, verdict: " + "|".join(VERDICTS) + ", evidence}], "
-    "tests_run [{id, passed: true|false}] (tests you did not run go in skipped), "
+    "tests_run [{id, passed: true|false}] (for a required test, id is its rule_id; tests you "
+    "did not run go in skipped), "
     "skipped [text] and mistakes [{kind, what, fix, node_ids, severity}], where kind is one of "
     + ", ".join(mistakes.KINDS)
     + " and severity is one of "
     + ", ".join(mistakes.SEVERITIES)
 )
 INSTRUCTIONS = (
-    "Run the tests. Judge each invariant as holds, violated or cannot_tell, with one line of "
+    "Run every required test (a hard rule: its command in its cwd), then the tests. "
+    "Judge each invariant as holds, violated or cannot_tell, with one line of "
     "evidence. List everything you skipped and every mistake you made. Then call review_submit "
     "with " + SUBMIT_SHAPE + "."
 )
@@ -207,6 +209,7 @@ def review_start(ctx, session) -> dict:
         "changed_nodes": changed,
         "affected_nodes": affected,
         "invariants": invariants,
+        "required_tests": _required(ctx, changed),
         "tests": tests,
         "similar_mistakes": similar,
         "instructions": INSTRUCTIONS,
@@ -214,6 +217,97 @@ def review_start(ctx, session) -> dict:
     if not changed:
         packet["instructions"] = "No code changed in this session. Nothing to review."
     return jsoncap.cap(packet)
+
+
+def _required(ctx, changed: list[dict]) -> list[dict]:
+    """The test rules that apply to the changed nodes (and their files)."""
+    from esworkflow.guard.testrules import required_tests
+
+    files = list(dict.fromkeys(c["path"] for c in changed if c.get("path")))
+    return required_tests(ctx, files, [c["node_id"] for c in changed])
+
+
+def _reviewed_changes(ctx, sid: str) -> list[dict]:
+    row = ctx.conn.execute("SELECT changed_nodes FROM reviews WHERE session_id = ?", (sid,))
+    found = row.fetchone()
+    try:
+        changed = json.loads(found[0]) if found else []
+    except (TypeError, ValueError):
+        changed = []
+    if not changed:
+        changed = [{"node_id": n, "change": c} for n, c in session_changes(ctx, sid).items()]
+    for c in changed:
+        if not c.get("path"):
+            info = query.node(ctx, c["node_id"])
+            c["path"] = info["path"] if info else None
+    return changed
+
+
+def _check_required(ctx, session, sid, tests_run, reported_texts) -> list[str]:
+    """Required tests (test rules) the agent did not run are `skipped_test`; a failed one the
+    agent did not report as its own mistake is `broke_invariant`. Both `detected_by = 'check'`.
+    Every reported result is recorded in `test_runs` (trigger `review`)."""
+    from esworkflow.guard.testrules import RuleRun, record
+
+    logged: list[str] = []
+    for req in _required(ctx, _reviewed_changes(ctx, sid)):
+        entry = next(
+            (
+                t
+                for t in tests_run
+                if str(t.get("id") or "") == req["rule_id"]
+                or str(t.get("command") or "") == req["command"]
+            ),
+            None,
+        )
+        if entry is None:
+            new_id = _log_once(
+                ctx,
+                session,
+                kind="skipped_test",
+                what=f"Required test {req['rule_id']} was not run: {req['command']} "
+                f"(in {req['cwd']})",
+                fix="",
+                node_ids=[],
+                severity="medium",
+                detected_by="check",
+            )
+        else:
+            passed = bool(entry["passed"])
+            seconds = entry.get("seconds")
+            record(
+                ctx,
+                RuleRun(
+                    req["rule_id"],
+                    req["text"],
+                    "",
+                    req["command"],
+                    req["cwd"],
+                    passed,
+                    float(seconds) if isinstance(seconds, int | float) else 0.0,
+                    "passed" if passed else "failed (reported by the agent)",
+                    "",
+                ),
+                trigger="review",
+                session_id=sid,
+            )
+            if passed or any(
+                mentions(text, req["rule_id"]) or req["command"] in text for text in reported_texts
+            ):
+                continue
+            new_id = _log_once(
+                ctx,
+                session,
+                kind="broke_invariant",
+                what=f"Required test {req['rule_id']} failed: {req['command']} ({req['text']})",
+                fix="",
+                node_ids=[],
+                severity="high",
+                detected_by="check",
+            )
+        if new_id:
+            logged.append(new_id)
+    return logged
 
 
 def _validate(items, tests_run, skipped, mistake_entries) -> None:
@@ -320,9 +414,11 @@ def review_submit(ctx, session, items, tests_run, skipped, mistakes_in) -> dict:
         if new_id:
             logged.append(new_id)
 
+    logged += _check_required(ctx, session, sid, tests_run, reported_texts)
+    required_ids = {r["rule_id"] for r in _required(ctx, _reviewed_changes(ctx, sid))}
     for test in tests_run:
-        if test["passed"]:
-            continue
+        if test["passed"] or str(test.get("id") or "") in required_ids:
+            continue  # required tests were handled above
         test_id = str(test.get("id") or test.get("command"))
         if any(mentions(text, test_id) for text in reported_texts):
             continue

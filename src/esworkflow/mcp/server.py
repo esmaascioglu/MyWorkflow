@@ -108,8 +108,8 @@ def mistake_log(
 
 @mcp.tool()
 def review_start() -> dict[str, Any]:
-    """Start the end-of-session review: get the changed and affected nodes, invariants, tests
-    and similar past mistakes to verify."""
+    """Start the end-of-session review: get the changed and affected nodes, invariants,
+    required tests (hard rules), tests and similar past mistakes to verify."""
     return tools.call("review_start")
 
 

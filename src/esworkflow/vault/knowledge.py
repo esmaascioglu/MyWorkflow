@@ -65,6 +65,7 @@ def invariants_for(ctx, node_id: str) -> list[Fact]:
             nodes = set()
         if nodes & set(targets):
             out.append(Fact(r["text"], f"{r['id']}, review", node_id=node_id))
+    out += _test_rule_facts(ctx, node_id, targets)
     seen: set[str] = set()
     for target in targets:
         for row in anchored(ctx, target):
@@ -81,6 +82,24 @@ def invariants_for(ctx, node_id: str) -> list[Fact]:
                     label = ", ".join(str(x) for x in (check.get("id"), check.get("kind")) if x)
                     out.append(Fact(str(check["rule"]), label or _name(row), stale, node_id))
     return out
+
+
+def _test_rule_facts(ctx, node_id: str, targets: list[str]) -> list[Fact]:
+    """Test rules bound to this node (by `nodes` or `paths`). A rule with neither applies to
+    every change; it is not repeated on every card."""
+    from esworkflow.guard.rules import active_test_rules, rule_applies
+
+    rules = [r for r in active_test_rules(ctx) if r["spec"].get("paths") or r["spec"].get("nodes")]
+    if not rules:
+        return []
+    info = query.node(ctx, node_id)
+    files = [info["path"]] if info and info.get("path") else []
+    ancestors = targets[1:]
+    return [
+        Fact(r["text"], f"{r['id']}, test, {r['severity']}", node_id=node_id)
+        for r in rules
+        if rule_applies(r, files, [node_id], lambda n: ancestors if n == node_id else [])
+    ]
 
 
 def gaps_for(ctx, node_id: str) -> list[Fact]:

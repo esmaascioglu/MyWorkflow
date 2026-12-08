@@ -421,27 +421,58 @@ def rule() -> None:
 
 
 @rule.command("add")
-@click.option("--kind", "check_kind", type=click.Choice(["path", "review"]), required=True)
+@click.option("--kind", "check_kind", type=click.Choice(["path", "review", "test"]), required=True)
 @click.option("--deny", "deny", multiple=True, help="Path rule: glob (repeatable).")
-@click.option("--node", "nodes", multiple=True, help="Review rule: node id (repeatable).")
+@click.option("--node", "nodes", multiple=True, help="Review or test rule: node id (repeatable).")
+@click.option("--command", "command", default=None, help="Test rule: the command to run.")
+@click.option("--cwd", default=".", help="Test rule: folder to run it in, from the repo root.")
+@click.option("--paths", "path_globs", multiple=True, help="Test rule: glob (repeatable).")
+@click.option("--timeout", "timeout", type=float, default=None, help="Test rule: seconds.")
 @click.option("--text", required=True, help="The rule in one sentence.")
 @click.option("--severity", type=click.Choice(["block", "warn"]), default=None)
 def rule_add(
     check_kind: str,
     deny: tuple[str, ...],
     nodes: tuple[str, ...],
+    command: str | None,
+    cwd: str,
+    path_globs: tuple[str, ...],
+    timeout: float | None,
     text: str,
     severity: str | None,
 ) -> None:
-    """Add a path rule (--deny GLOB) or a review invariant (--node ID)."""
+    """Add a path rule (--deny GLOB), a review invariant (--node ID) or a test rule
+    (--command CMD [--cwd DIR] [--paths GLOB] [--node ID]).
+
+    Example: es rule add --kind test --command "pytest -q tests/pricing" --paths "shop/pricing/**"
+    --text "Pricing tests pass"
+    """
+    import shlex
+
     from esworkflow.graph import query
     from esworkflow.guard import rules
 
     ctx = open_brain()
+    if check_kind != "test" and (command or path_globs or timeout is not None):
+        fail("--command, --paths and --timeout belong to a test rule (--kind test)")
     if check_kind == "path":
         if not deny or nodes:
             fail("a path rule takes --deny GLOB (and no --node)")
         spec = {"deny_write": list(deny)}
+    elif check_kind == "test":
+        if not command or deny:
+            fail("a test rule takes --command CMD (and no --deny)")
+        unknown = [n for n in nodes if query.node(ctx, n) is None]
+        if unknown:
+            fail(f"unknown node ids: {', '.join(unknown)}")
+        spec = {
+            "command": shlex.split(command),
+            "cwd": cwd,
+            "paths": list(path_globs),
+            "nodes": list(nodes),
+        }
+        if timeout is not None:
+            spec["timeout_seconds"] = timeout
     else:
         if not nodes or deny:
             fail("a review rule takes --node ID (and no --deny)")
@@ -451,7 +482,7 @@ def rule_add(
         spec = {"nodes": list(nodes)}
     try:
         rule_id = rules.add_rule(
-            ctx, text, check_kind, spec, severity or ("block" if check_kind == "path" else "warn")
+            ctx, text, check_kind, spec, severity or ("warn" if check_kind == "review" else "block")
         )
     except rules.RuleError as exc:
         fail(str(exc))
@@ -494,10 +525,17 @@ def rule_remove(rule_id: str) -> None:
 @click.option("--strict", is_flag=True, help="Red flags fail the check instead of warning.")
 @click.option("--json", "as_json", is_flag=True)
 @click.option("--install-hook", is_flag=True, help="Install the git pre-commit hook.")
+@click.option("--no-tests", is_flag=True, help="Do not run the test rules.")
 def check(
-    target: str | None, staged: bool, strict: bool, as_json: bool, install_hook: bool
+    target: str | None,
+    staged: bool,
+    strict: bool,
+    as_json: bool,
+    install_hook: bool,
+    no_tests: bool,
 ) -> None:
-    """Brain folder, path rules, red flags, syntax and graph freshness of the changes."""
+    """Brain folder, path rules, test rules, red flags, syntax and graph freshness of the
+    changes."""
     from dataclasses import asdict
 
     from esworkflow.graph.query import UnknownTarget
@@ -512,7 +550,11 @@ def check(
         return
     try:
         report = run_check(
-            ctx, repo_target(ctx, target) if target else None, staged=staged, strict=strict
+            ctx,
+            repo_target(ctx, target) if target else None,
+            staged=staged,
+            strict=strict,
+            run_tests=not no_tests,
         )
     except UnknownTarget as exc:
         fail(str(exc))
@@ -906,13 +948,28 @@ def lesson_list() -> None:
 
 @lesson.command("accept")
 @click.argument("lesson_id")
-def lesson_accept(lesson_id: str) -> None:
+@click.option("--as", "as_kind", type=click.Choice(["review", "test"]), default="review")
+@click.option("--command", "command", default=None, help="With --as test: the command to run.")
+@click.option("--cwd", default=".", help="With --as test: folder to run it in.")
+def lesson_accept(lesson_id: str, as_kind: str, command: str | None, cwd: str) -> None:
+    """Turn a lesson into a rule: a review invariant, or with --as test a test rule bound to
+    the lesson's nodes.
+
+    Example: es lesson accept L-07 --as test --command "pytest -q tests/test_rules.py"
+    """
+    import shlex
+
     from esworkflow.memory import MemoryInputError
     from esworkflow.memory.lessons import accept
 
+    if as_kind == "test" and not command:
+        fail("--as test needs --command")
+    if as_kind == "review" and command:
+        fail("--command belongs to --as test")
     ctx = open_brain()
+    spec = {"command": shlex.split(command), "cwd": cwd} if as_kind == "test" else None
     try:
-        rule_id = accept(ctx, lesson_id)
+        rule_id = accept(ctx, lesson_id, test_spec=spec)
     except MemoryInputError as exc:
         fail(str(exc))
     click.echo(f"accepted {lesson_id}: rule {rule_id}")
