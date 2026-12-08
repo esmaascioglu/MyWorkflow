@@ -68,6 +68,7 @@ anchored with the function's current hash):
 | Card of the node | summary from the note, both invariants, the open question |
 | One-line change to the function body, `es index` | `es mem stale` lists the note; the summary, both invariants and the question carry `(stale)` |
 | `git restore`, `es index` | no stale notes |
+| Review packet (follow-up, same day): a session edits the function, `review_start` | `invariants` lists both of the note's invariants for the node, marked `stale: true` (the edit changed the anchored code); the function is in `changed_nodes`. Edit undone, no stale notes |
 
 ### 7. Enrichment
 
@@ -115,7 +116,7 @@ is getting smaller; to watch in sprint 4.
 | `locate` hybrid, keyword fallback when the server is down | yes (step 5) |
 | Same text embedded once; a rebuild makes no model call | yes (fixture test; step 8) |
 | No SQLite extensions: clear message, keyword search works | fixture test only; this machine's Python loads extensions |
-| Hand-written note reaches card and review packet after sync | card: yes (step 6); packet: fixture test |
+| Hand-written note reaches card and review packet after sync | yes: card and review packet (step 6) |
 | Changed node makes its note stale, card shows the marker | yes (step 6) |
 | Enrichment: only `[inferred]`/`[question]`, never overwrites an edited note | fixture tests; not run on the test project (step 7) |
 | `es init` returns after the keyword index; the rest in the background | yes (step 8, through `es index --rebuild`) |
