@@ -18,6 +18,7 @@ class CardSet:
     skipped: list[str] = field(default_factory=list)  # already sent in this session
     cache_hits: int = 0
     cache_misses: int = 0
+    over_session_budget: bool = False  # brief cards only: the session used its share
 
     @property
     def text(self) -> str | None:
@@ -48,13 +49,26 @@ def get_card(ctx, node_id: str, detail: str, cardset: CardSet) -> Card:
     return card
 
 
+def session_tokens(ctx, session_id: str | None) -> int:
+    """Tokens the hooks have added to this session so far."""
+    if not session_id:
+        return 0
+    row = ctx.conn.execute(
+        "SELECT coalesce(sum(tokens_added), 0) FROM hook_log WHERE session_id = ?", (session_id,)
+    ).fetchone()
+    return int(row[0])
+
+
 def cards_for_edit(ctx, session_id: str, touched: list[str], neighbors: list[str]) -> CardSet:
     """Full cards for touched nodes that have a flag, a mistake or a memory (strongest flag
     first, then most mistakes) up to `cards.hook_budget_tokens`; brief cards for the rest and
-    for flagged neighbours. Cards already sent in this session are skipped."""
+    for flagged neighbours. Cards already sent in this session are skipped. Once the session's
+    hook context reaches `context_window_tokens * session_share`, every card is brief. The
+    budget changes only the amount of context, never a gate decision."""
     flags = query.all_flags(ctx)
     budget = ctx.config.hook_budget_tokens
     result = CardSet()
+    result.over_session_budget = session_tokens(ctx, session_id) >= ctx.config.session_budget_tokens
 
     ranked = []
     for node_id in dict.fromkeys(touched):
@@ -71,7 +85,7 @@ def cards_for_edit(ctx, session_id: str, touched: list[str], neighbors: list[str
 
     plan: list[Card] = []
     used = 0
-    overflow = False
+    overflow = result.over_session_budget
     for _, _, node_id in ranked:
         if not overflow:
             card = get_card(ctx, node_id, "full", result)
@@ -84,7 +98,7 @@ def cards_for_edit(ctx, session_id: str, touched: list[str], neighbors: list[str
     plan += [get_card(ctx, n, "brief", result) for n in flagged_neighbors]
 
     chars = 0
-    sent: dict[str, str] = {}
+    sent: dict[str, Card] = {}
     for card in plan:
         node_id = card.node_id
         digest = card_hash(card.text)
@@ -100,14 +114,18 @@ def cards_for_edit(ctx, session_id: str, touched: list[str], neighbors: list[str
             break
         result.cards.append(card)
         chars += extra
-        sent[node_id] = digest
+        sent[node_id] = card
     if sent:
+        from esworkflow.timeutil import utc_now
+
+        now = utc_now()
         with db.transaction(ctx.conn):
-            for node_id, digest in sent.items():
+            for node_id, card in sent.items():
                 ctx.conn.execute(
-                    "INSERT INTO session_cards(session_id, node_id, card_hash) VALUES (?, ?, ?) "
-                    "ON CONFLICT(session_id, node_id) DO UPDATE SET card_hash = "
-                    "excluded.card_hash",
-                    (session_id, node_id, digest),
+                    "INSERT INTO session_cards(session_id, node_id, card_hash, detail, tokens, "
+                    "sent_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, node_id) DO "
+                    "UPDATE SET card_hash = excluded.card_hash, detail = excluded.detail, "
+                    "tokens = excluded.tokens, sent_at = excluded.sent_at",
+                    (session_id, node_id, card_hash(card.text), card.detail, card.tokens, now),
                 )
     return result

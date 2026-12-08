@@ -113,6 +113,20 @@ class Config:
         return value if isinstance(value, dict) else {}
 
     @property
+    def context_window_tokens(self) -> int:
+        """The agent's context window, for the session budget of hook context."""
+        return max(1, int(self.section("cards").get("context_window_tokens", 200_000)))
+
+    @property
+    def session_share(self) -> float:
+        """Share of the context window hooks may fill in one session with full cards."""
+        return max(0.0, float(self.section("cards").get("session_share", 0.05)))
+
+    @property
+    def session_budget_tokens(self) -> int:
+        return int(self.context_window_tokens * self.session_share)
+
+    @property
     def embed_active(self) -> str:
         return str(self.section("embed").get("active", "") or "")
 

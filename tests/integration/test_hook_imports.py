@@ -43,7 +43,9 @@ def test_hook_does_not_import_heavy_modules(brain):
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == []
-    rows = brain.db.execute("SELECT event, error FROM hook_log WHERE session_id='imports'")
+    rows = brain.db.execute(
+        "SELECT event, error FROM hook_log WHERE session_id='imports' ORDER BY id"
+    )
     events = [(r["event"], r["error"]) for r in rows]
     assert events == [
         (e, None)

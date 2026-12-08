@@ -132,7 +132,9 @@ def test_hook_entry_point(brain, event):
     }
     out = run(["claude", event], json.dumps(payload))
     assert out is None  # nothing to say for a fresh session without changes
-    rows = brain.db.execute("SELECT event, error FROM hook_log WHERE session_id = 'e2e'")
+    rows = brain.db.execute(
+        "SELECT event, error FROM hook_log WHERE session_id = 'e2e' ORDER BY id"
+    )
     assert [(r["event"], r["error"]) for r in rows] == [(event, None)]
     assert not (Path(brain.repo) / ".es/logs/hook-errors.log").exists()
 

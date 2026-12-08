@@ -1,4 +1,4 @@
--- 004_eval: handoff ratings and test rule runs (sprint 4).
+-- 004_eval: handoff ratings, test rule runs, card sizes per session (sprint 4).
 
 ALTER TABLE handoffs ADD COLUMN rating TEXT CHECK (rating IN ('good', 'bad'));  -- set by the developer
 
@@ -14,3 +14,11 @@ CREATE TABLE test_runs (
 );
 CREATE INDEX idx_test_runs_rule ON test_runs(rule_id, created_at);
 CREATE INDEX idx_test_runs_session ON test_runs(session_id);
+
+-- What was sent, for `es check --context` and `es report` (null on rows from before 004).
+ALTER TABLE session_cards ADD COLUMN detail TEXT;      -- full | brief
+ALTER TABLE session_cards ADD COLUMN tokens INTEGER;
+ALTER TABLE session_cards ADD COLUMN sent_at TEXT;
+
+-- The session budget sums hook_log.tokens_added per session on every pre-edit hook.
+CREATE INDEX idx_hook_log_session ON hook_log(session_id, tokens_added);

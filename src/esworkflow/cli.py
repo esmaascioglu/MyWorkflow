@@ -526,6 +526,8 @@ def rule_remove(rule_id: str) -> None:
 @click.option("--json", "as_json", is_flag=True)
 @click.option("--install-hook", is_flag=True, help="Install the git pre-commit hook.")
 @click.option("--no-tests", is_flag=True, help="Do not run the test rules.")
+@click.option("--context", "context", is_flag=True, help="Hook context used by a session.")
+@click.option("--session", "session_id", default=None, help="With --context: the session id.")
 def check(
     target: str | None,
     staged: bool,
@@ -533,15 +535,31 @@ def check(
     as_json: bool,
     install_hook: bool,
     no_tests: bool,
+    context: bool,
+    session_id: str | None,
 ) -> None:
     """Brain folder, path rules, test rules, red flags, syntax and graph freshness of the
-    changes."""
+    changes. With --context: the hook context added to the newest session (or --session ID).
+
+    Example: es check --staged
+    """
     from dataclasses import asdict
 
     from esworkflow.graph.query import UnknownTarget
     from esworkflow.guard.check import install_pre_commit, run_check
 
+    if session_id and not context:
+        fail("--session belongs to --context")
     ctx = open_brain()
+    if context:
+        from esworkflow.cards import usage
+
+        try:
+            report = usage.context_report(ctx, session_id)
+        except usage.NoSession as exc:
+            fail(str(exc))
+        click.echo(json.dumps(report, indent=2) if as_json else usage.render(report))
+        return
     if install_hook:
         result = install_pre_commit(ctx.root)
         click.echo(result.message)
