@@ -55,7 +55,7 @@ def callers(ctx, node_id: str, types: tuple[str, ...] = ("calls",)) -> list[str]
     marks = ",".join("?" * len(types))
     rows = ctx.conn.execute(
         f"SELECT DISTINCT source FROM edges WHERE branch = ? AND target = ? "
-        f"AND type IN ({marks}) AND valid_to IS NULL ORDER BY source",
+        f"AND type IN ({marks}) AND valid_to IS NULL ORDER BY +source",
         (ctx.branch, node_id, *types),
     ).fetchall()
     return [r["source"] for r in rows]
@@ -64,7 +64,7 @@ def callers(ctx, node_id: str, types: tuple[str, ...] = ("calls",)) -> list[str]
 def callees(ctx, node_id: str, *, internal_only: bool = True) -> list[str]:
     rows = ctx.conn.execute(
         "SELECT DISTINCT e.target FROM edges e WHERE e.branch = ? AND e.source = ? "
-        "AND e.type = 'calls' AND e.valid_to IS NULL ORDER BY e.target",
+        "AND e.type = 'calls' AND e.valid_to IS NULL ORDER BY +e.target",
         (ctx.branch, node_id),
     ).fetchall()
     targets = [r["target"] for r in rows]
@@ -118,6 +118,12 @@ def effective_flag(ctx, node_id: str, flags: dict | None = None) -> Flag | None:
     flags = all_flags(ctx) if flags is None else flags
     if not flags:
         return None
+    # A `contains` ancestor's id is always a dotted prefix of the node id (the builder names a
+    # child `<owner>.<name>`, and resolve writes contains edges only from that owner). When no
+    # flagged id is the node or such a prefix, there is nothing to find: skip the ancestor walk,
+    # which costs two queries per level (thousands for the callers of a hub).
+    if not any(node_id == f or node_id.startswith(f + ".") for f in flags):
+        return None
     best: Flag | None = None
     for candidate in (node_id, *ancestors(ctx, node_id)):
         if candidate in flags:
@@ -144,7 +150,7 @@ def tests_for(ctx, node_id: str) -> list[str]:
         "JOIN node_versions nv ON nv.node_id = e.source AND nv.branch = e.branch "
         "AND nv.valid_to IS NULL "
         "WHERE e.branch = ? AND e.target = ? AND e.type = 'calls' AND e.valid_to IS NULL "
-        "ORDER BY e.source",
+        "ORDER BY +e.source",
         (ctx.branch, node_id),
     ).fetchall()
     return [r["source"] for r in rows if is_test_function(r["source"], r["kind"], r["path"])]

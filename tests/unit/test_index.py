@@ -148,3 +148,12 @@ def test_export(brain, tmp_path):
     assert all(e["source"] in ids and e["target"] in ids for e in data["edges"])
     assert stats["nodes"] == len(data["nodes"])
     assert json.load((tmp_path / "g" / "stats.json").open())["edges"] == len(data["edges"])
+
+
+def test_contains_ancestors_are_id_prefixes(brain):
+    """`query.effective_flag` relies on this to skip the ancestor walk."""
+    rows = brain.db.execute(
+        "SELECT source, target FROM edges WHERE type = 'contains' AND valid_to IS NULL"
+    ).fetchall()
+    assert rows
+    assert all(r["target"].startswith(r["source"] + ".") for r in rows)

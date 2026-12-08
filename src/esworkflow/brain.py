@@ -173,7 +173,7 @@ def clear_for_rebuild(ctx: Ctx, *, drop_caches: bool = False) -> None:
 
 def refresh(ctx: Ctx, *, rebuild: bool = False, drop_caches: bool = False):
     """Library function behind `es index`: catch up with git, then refresh notes and chunks."""
-    from esworkflow.graph.export import export_graph
+    from esworkflow.graph.export import export_graph, graph_is_current
     from esworkflow.graph.index import full_index, sync_with_git
     from esworkflow.search.fts import rebuild_chunks
     from esworkflow.vault.skeleton import write_skeleton
@@ -185,7 +185,10 @@ def refresh(ctx: Ctx, *, rebuild: bool = False, drop_caches: bool = False):
         report = full_index(ctx)
     else:
         report = sync_with_git(ctx)
-    stats = export_graph(ctx, graph_json_path(ctx))
+    unchanged = not (rebuild or report.added or report.modified or report.deleted)
+    stats = (unchanged and graph_is_current(ctx, graph_json_path(ctx))) or export_graph(
+        ctx, graph_json_path(ctx)
+    )
     vault_report = write_skeleton(ctx)
     sync_vault(ctx)  # records the mtimes of the notes the skeleton just wrote
     chunk_report = rebuild_chunks(ctx)

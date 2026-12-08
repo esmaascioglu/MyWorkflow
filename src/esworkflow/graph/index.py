@@ -514,7 +514,10 @@ def full_index(ctx, *, session_id: str | None = None) -> IndexReport:
     files = collect_files(ctx)
     present = set(files)
     gone = [p for p in _stored_hashes(ctx) if p not in present]
-    return _Run(ctx, "full", session_id).run(files, gone)
+    report = _Run(ctx, "full", session_id).run(files, gone)
+    if report.files_parsed:
+        ctx.conn.execute("ANALYZE")  # statistics for the query planner (tens of ms)
+    return report
 
 
 def index_files(ctx, rel_paths: list[str], *, session_id: str | None = None) -> IndexReport:

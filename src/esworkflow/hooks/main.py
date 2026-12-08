@@ -146,6 +146,13 @@ def _session_event(adapter, event, payload, ctx, session_id, cwd) -> str | None:
 
 def run(argv: list[str], stdin: str) -> str | None:
     """Returns the text to print, or None. Never raises."""
+    try:
+        return _run(argv, stdin)
+    except Exception:  # noqa: BLE001 - fail open, even before the brain is known
+        return None
+
+
+def _run(argv: list[str], stdin: str) -> str | None:
     if len(argv) != 2 or argv[0] not in PROVIDERS or argv[1] not in EVENTS:
         return None
     provider, event = argv
@@ -188,8 +195,11 @@ def main() -> None:
         stdin = ""
     out = run(sys.argv[1:], stdin)
     if out:
-        sys.stdout.write(out + "\n")
-        sys.stdout.flush()
+        try:
+            sys.stdout.write(out + "\n")
+            sys.stdout.flush()
+        except Exception:  # noqa: BLE001 - the client closed the pipe: nothing to tell it
+            pass
     sys.exit(0)
 
 

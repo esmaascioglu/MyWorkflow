@@ -128,7 +128,7 @@ def impact_of_nodes(
             continue
         rows = conn.execute(
             f"SELECT source, type FROM edges WHERE branch = ? AND target = ? "
-            f"AND type IN ({marks}) AND valid_to IS NULL ORDER BY source, type",
+            f"AND type IN ({marks}) AND valid_to IS NULL ORDER BY +source, +type",
             (branch, current, *_WALK_TYPES),
         ).fetchall()
         for r in rows:

@@ -158,11 +158,17 @@ def init(scopes: tuple[str, ...], force: bool) -> None:
 @cli.command()
 @click.option("--json", "as_json", is_flag=True)
 def status(as_json: bool) -> None:
-    """Counts of the graph, the vault and the guard."""
+    """Counts of the graph, the vault and the guard, and a health block with fixes.
+
+    Example: es status --json
+    """
     from esworkflow.overview import status as get_status
 
     ctx = open_brain()
+    from esworkflow.overview import health
+
     data = get_status(ctx)
+    data["health"] = health(ctx, data)
     ctx.close()
     if as_json:
         click.echo(json.dumps(data, indent=2))
@@ -223,6 +229,14 @@ def status(as_json: bool) -> None:
         f"{data['enriched_notes']} ({data['enriched_share']:.0%} of internal nodes, "
         f"enrichment {'on' if data['enrich_enabled'] else 'off'})"
     )
+    h = data["health"]
+    vectors = {True: "available", False: "unavailable", None: "not used"}[h["vectors_available"]]
+    click.echo(
+        f"health: schema {h['schema_version']}, vectors {vectors}, {len(h['problems'])} problem(s)"
+    )
+    for p in h["problems"]:
+        click.echo(f"  problem: {p['problem']}")
+        click.echo(f"      fix: {p['fix']}")
 
 
 @cli.command()

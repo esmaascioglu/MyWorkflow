@@ -62,11 +62,33 @@ def current_graph(ctx) -> tuple[list[dict], list[dict]]:
     return list(nodes.values()), edges
 
 
-def _write_json(path: Path, data) -> None:
+def _write_json(path: Path, data, *, indent: int | None = 1) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(json.dumps(data, indent=indent, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
+
+
+def read_stats(out_path: Path) -> dict | None:
+    try:
+        data = json.loads(Path(out_path).with_name("stats.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def graph_is_current(ctx, out_path: Path) -> dict | None:
+    """The stored stats when graph.json was written for this branch and commit (callers only
+    ask after an index that changed nothing)."""
+    stats = read_stats(out_path)
+    if (
+        stats is None
+        or not Path(out_path).is_file()
+        or stats.get("branch") != ctx.branch
+        or stats.get("base_commit") != gitutil.head_sha(ctx.root)
+    ):
+        return None
+    return stats
 
 
 def export_graph(ctx, out_path: Path) -> dict:
@@ -85,7 +107,7 @@ def export_graph(ctx, out_path: Path) -> dict:
         "nodes": nodes,
         "edges": edges,
     }
-    _write_json(Path(out_path), data)
+    _write_json(Path(out_path), data, indent=None)  # the C encoder: no indent
     stats = {
         "branch": ctx.branch,
         "base_commit": base_commit,

@@ -254,3 +254,70 @@ def _event(snap: dict | None, node_id: str, change: str, snap_id: int) -> dict:
         "node_id": node_id,
         "change": change,
     }
+
+
+def health(ctx, data: dict | None = None) -> dict:
+    """The health block of `es status`: one line per problem with the command that fixes it."""
+    from esworkflow import db, jobs
+
+    conn = ctx.conn
+    since = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    problems: list[dict] = []
+    hook_errors = conn.execute(
+        "SELECT count(*) FROM hook_log WHERE error IS NOT NULL AND created_at >= ?", (since,)
+    ).fetchone()[0]
+    if hook_errors:
+        problems.append(
+            {
+                "problem": f"{hook_errors} hook error(s) in the last 7 days (they failed open)",
+                "fix": f"read {ctx.brain / 'logs' / 'hook-errors.log'}",
+            }
+        )
+    failed = conn.execute(
+        "SELECT j.kind, count(*) AS n, max(j.error) AS error FROM jobs j WHERE j.state = 'failed' "
+        "AND coalesce(j.finished_at, '') > coalesce((SELECT max(d.finished_at) FROM jobs d "
+        "WHERE d.kind = j.kind AND d.state = 'done'), '') GROUP BY j.kind ORDER BY j.kind"
+    ).fetchall()
+    for r in failed:
+        problems.append(
+            {
+                "problem": f"{r['n']} failed {r['kind']} job(s): {(r['error'] or '')[:120]}",
+                "fix": "es jobs list (the error), then es index (queues the jobs again)",
+            }
+        )
+    lock = jobs.lock_path(ctx)
+    stale_lock = lock.exists() and jobs.lock_holder(ctx) is None
+    if stale_lock:
+        problems.append(
+            {
+                "problem": f"stale worker lock {lock} (its process is gone)",
+                "fix": "es jobs run (takes over the stale lock)",
+            }
+        )
+    vectors = (data or {}).get("vectors_available")
+    if ctx.config.embed_roles and vectors is False:
+        problems.append(
+            {
+                "problem": f"vectors unavailable: {(data or {}).get('vectors_reason')}",
+                "fix": "uv sync (installs sqlite-vec), or a Python whose sqlite3 can load "
+                "extensions",
+            }
+        )
+    version = db.schema_version(conn)
+    latest = max(n for n, _ in db.migrations())
+    if version < latest:
+        problems.append(
+            {
+                "problem": f"database schema {version}, this es expects {latest}",
+                "fix": "es index (opens the brain read-write and migrates it)",
+            }
+        )
+    return {
+        "hook_errors_7d": hook_errors,
+        "failed_jobs": {r["kind"]: r["n"] for r in failed},
+        "stale_lock": stale_lock,
+        "vectors_available": vectors,
+        "schema_version": version,
+        "schema_latest": latest,
+        "problems": problems,
+    }

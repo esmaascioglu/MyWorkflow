@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import yaml
 
+# The C loader (libyaml) when PyYAML was built with it: same result, many times faster.
+_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 
 def split(text: str) -> tuple[dict, str]:
     """(frontmatter dict, body). A note without frontmatter gives ({}, text)."""
@@ -19,7 +22,7 @@ def split(text: str) -> tuple[dict, str]:
     else:
         head, body = text[4:end], text[end + 5 :]
     try:
-        data = yaml.safe_load(head) or {}
+        data = yaml.load(head, Loader=_LOADER) or {}  # noqa: S506 - a safe loader
     except yaml.YAMLError:
         return {}, text
     return (data if isinstance(data, dict) else {}), body
