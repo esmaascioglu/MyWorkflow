@@ -88,6 +88,9 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
     db.create_brain_folder(brain)
     (brain / "logs").mkdir(mode=0o700, exist_ok=True)
     if paths.ensure_excluded(cwd):
+        from esworkflow.adapters.skills import record_exclude
+
+        record_exclude(brain, paths.EXCLUDE_LINE)
         messages.append(f"added {paths.EXCLUDE_LINE} to {gitutil.common_dir(cwd)}/info/exclude")
 
     cfg_path = brain / config_mod.CONFIG_NAME

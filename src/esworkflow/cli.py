@@ -561,7 +561,7 @@ def check(
         click.echo(json.dumps(report, indent=2) if as_json else usage.render(report))
         return
     if install_hook:
-        result = install_pre_commit(ctx.root)
+        result = install_pre_commit(ctx.root, ctx=ctx)
         click.echo(result.message)
         if not result.installed:
             click.echo(f"  {result.line}")
@@ -911,6 +911,78 @@ def report(
     if set_baseline:
         stored = store_baseline(ctx, data)
         click.echo(f"baseline stored ({stored['stored_at']})", err=as_json)
+
+
+# ---- backup ------------------------------------------------------------------------------
+
+
+@cli.command()
+@click.option(
+    "--to",
+    "to",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Folder that holds the backups (default ~/.es-backups/<repo>-<hash>/).",
+)
+@click.option("--keep", type=click.IntRange(1, 1000), default=5, show_default=True)
+@click.option("--list", "list_only", is_flag=True, help="List the backups.")
+@click.option(
+    "--restore",
+    "restore_from",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Restore this backup folder into .es/.",
+)
+@click.option("--force", is_flag=True, help="With --restore: replace an existing .es/.")
+def backup(
+    to: Path | None, keep: int, list_only: bool, restore_from: Path | None, force: bool
+) -> None:
+    """Copy the brain (database, config, notes, eval sets) outside the repository.
+
+    Example: es backup --keep 10
+    """
+    import sqlite3
+
+    from esworkflow import backup as backup_mod
+
+    if restore_from is not None:
+        if list_only:
+            fail("--restore and --list do not go together")
+        try:
+            result = backup_mod.restore(Path.cwd(), restore_from, force=force)
+        except (backup_mod.BackupError, OSError) as exc:
+            fail(str(exc))
+        if result.safety_backup:
+            click.echo(f"backed up the replaced brain to {result.safety_backup}")
+        click.echo(f"restored {restore_from} into {result.brain}")
+        click.echo(", ".join(f"{k} {v}" for k, v in result.counts.items()))
+        for line in result.messages:
+            click.echo(line)
+        return
+    if force:
+        fail("--force belongs to --restore")
+    ctx = open_brain()
+    root = to.expanduser() if to else backup_mod.default_root(ctx.brain.parent)
+    if list_only:
+        entries = backup_mod.list_backups(root)
+        if not entries:
+            click.echo(f"no backups in {root}")
+        for e in entries:
+            total = sum((e.get("counts") or {}).values())
+            click.echo(
+                f"{e['path']}  {e.get('created_at', '?')}  {e['size'] / 1024:.0f} KiB  "
+                f"schema {e.get('schema_version', '?')}  {total} rows"
+            )
+        return
+    try:
+        result = backup_mod.make_backup(ctx, to=root, keep=keep)
+    except (backup_mod.BackupError, OSError, sqlite3.Error) as exc:
+        fail(str(exc))
+    click.echo(f"backup written to {result.path}")
+    for path in result.removed:
+        click.echo(f"removed old backup {path}")
+    if result.first:
+        click.echo(backup_mod.NOTICE)
 
 
 @cli.group()

@@ -129,6 +129,14 @@ def _backup(ctx, path: Path) -> Path:
     return target
 
 
+def _created(ctx, path: Path) -> bool:
+    """True when es creates the file now, or created it in an earlier setup."""
+    entry = skills.load_manifest(ctx).get("files", {}).get(str(path))
+    if entry is not None and "created" in entry:
+        return bool(entry["created"])
+    return not path.exists()
+
+
 def setup_codex(
     ctx, hook_exe: Path | None = None, mcp_exe: Path | None = None, home: Path | None = None
 ) -> CodexSetup:
@@ -149,9 +157,10 @@ def setup_codex(
             except json.JSONDecodeError as exc:
                 raise SetupError(f"{hooks_path} is not valid JSON: {exc}") from exc
             result.backups.append(_backup(ctx, hooks_path))
+        created = _created(ctx, hooks_path)
         text = json.dumps(merge_hooks(existing, ours), indent=2) + "\n"
         write_atomic(hooks_path, text)
-        skills.record(ctx, hooks_path, "codex-hooks", "codex", text)
+        skills.record(ctx, hooks_path, "codex-hooks", "codex", text, created=created)
         result.written.append(hooks_path)
 
     config_path = root / CONFIG_REL
@@ -167,13 +176,15 @@ def setup_codex(
             except tomllib.TOMLDecodeError as exc:
                 raise SetupError(f"{config_path} is not valid TOML: {exc}") from exc
             result.backups.append(_backup(ctx, config_path))
+        created = _created(ctx, config_path)
         text = merge_config(existing_text, block)
         write_atomic(config_path, text)
-        skills.record(ctx, config_path, "codex-config", "codex", text)
+        skills.record(ctx, config_path, "codex-config", "codex", text, created=created)
         result.written.append(config_path)
 
     for rel in (HOOKS_REL, CONFIG_REL):
-        paths.ensure_excluded(root, rel)
+        if paths.ensure_excluded(root, rel):
+            skills.record_exclude(ctx.brain, rel)
     result.skills = skills.install_skills(ctx, "codex", home)
     return result
 

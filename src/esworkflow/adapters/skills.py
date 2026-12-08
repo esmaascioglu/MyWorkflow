@@ -57,11 +57,20 @@ def written_by_es(text: str) -> bool:
 
 
 def manifest_path(ctx) -> Path:
-    return ctx.brain / "adapters" / "manifest.json"
+    return manifest_file(ctx.brain)
+
+
+def manifest_file(brain: Path) -> Path:
+    """`.es/adapters/manifest.json`: every file es wrote outside `.es/` and every line it
+    added to the exclude file, so `es purge` removes exactly those."""
+    return brain / "adapters" / "manifest.json"
 
 
 def load_manifest(ctx) -> dict:
-    path = manifest_path(ctx)
+    return load_manifest_file(manifest_path(ctx))
+
+
+def load_manifest_file(path: Path) -> dict:
     if path.is_file():
         try:
             return json.loads(path.read_text(encoding="utf-8"))
@@ -70,15 +79,30 @@ def load_manifest(ctx) -> dict:
     return {"files": {}}
 
 
-def record(ctx, path: Path, kind: str, client: str, text: str) -> None:
+def record(ctx, path: Path, kind: str, client: str, text: str, **extra) -> None:
     manifest = load_manifest(ctx)
     manifest.setdefault("files", {})[str(path)] = {
         "kind": kind,
         "client": client,
         "sha1": _sha1(text),
         "written_at": utc_now(),
+        **extra,
     }
     write_atomic(manifest_path(ctx), json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+
+
+def record_exclude(brain: Path, line: str) -> None:
+    """Remember a line es added to `<git common dir>/info/exclude`."""
+    path = manifest_file(brain)
+    manifest = load_manifest_file(path)
+    lines = manifest.setdefault("exclude", [])
+    if line not in lines:
+        lines.append(line)
+    write_atomic(path, json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+
+
+def sha1_text(text: str) -> str:
+    return _sha1(text)
 
 
 def install_skills(ctx, client: str, home: Path | None = None) -> SkillReport:

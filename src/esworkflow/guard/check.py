@@ -224,7 +224,13 @@ def hook_line(executable: str | None = None) -> str:
     return f"[ -x {exe} ] && exec {exe} check --staged || exit 0"
 
 
-def install_pre_commit(cwd: Path, executable: str | None = None) -> HookInstall:
+def hook_text(line: str) -> str:
+    return f"#!/bin/sh\n{HOOK_MARKER}\n{line}\n"
+
+
+def install_pre_commit(cwd: Path, executable: str | None = None, *, ctx=None) -> HookInstall:
+    """Write the pre-commit hook unless one exists. With `ctx` the file is recorded in the
+    manifest, so `es purge` can tell whether the developer changed it."""
     line = hook_line(executable)
     hooks_path = gitutil.config_get(cwd, "core.hooksPath")
     if hooks_path:
@@ -244,8 +250,13 @@ def install_pre_commit(cwd: Path, executable: str | None = None) -> HookInstall:
             line,
         )
     hook.parent.mkdir(parents=True, exist_ok=True)
-    hook.write_text(f"#!/bin/sh\n{HOOK_MARKER}\n{line}\n", encoding="utf-8")
+    text = hook_text(line)
+    hook.write_text(text, encoding="utf-8")
     os.chmod(hook, 0o755)
+    if ctx is not None:
+        from esworkflow.adapters import skills
+
+        skills.record(ctx, hook, "pre-commit", "git", text)
     return HookInstall(True, hook, f"installed {hook}", line)
 
 
