@@ -985,6 +985,45 @@ def backup(
         click.echo(backup_mod.NOTICE)
 
 
+@cli.command()
+@click.option("--yes", is_flag=True, help="Do not ask for confirmation.")
+@click.option("--skills", "with_skills", is_flag=True, help="Also remove the user-level skills.")
+@click.option("--dry-run", is_flag=True, help="Print the plan only.")
+def purge(yes: bool, with_skills: bool, dry_run: bool) -> None:
+    """Remove EsWorkflow from this repository: the brain, the exclude lines, the Codex files
+    and the pre-commit hook es wrote. Files you changed are kept. Backups are not touched.
+
+    Example: es purge --dry-run
+    """
+    from esworkflow import gitutil
+    from esworkflow.purge import make_plan, run_plan
+
+    try:
+        plan = make_plan(Path.cwd(), with_skills=with_skills)
+    except gitutil.GitError as exc:
+        fail(str(exc))
+    if not plan.removed:
+        click.echo("nothing to remove")
+    else:
+        click.echo("plan:")
+        for step in plan.removed:
+            click.echo(f"  {step.line()}")
+    for step in plan.kept:
+        click.echo(f"  {step.line()}")
+    backups_note = "backups under ~/.es-backups/ are not touched"
+    if dry_run or not plan.removed:
+        click.echo(backups_note)
+        return
+    if not yes:
+        click.confirm("remove these?", abort=True)
+    problems = run_plan(plan)
+    for problem in problems:
+        click.echo(f"could not remove {problem}", err=True)
+    click.echo(f"removed {len(plan.removed) - len(problems)} item(s); {backups_note}")
+    if problems:
+        sys.exit(1)
+
+
 @cli.group()
 def note() -> None:
     """Notes: durable facts about the code."""

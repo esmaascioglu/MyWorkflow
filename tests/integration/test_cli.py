@@ -134,4 +134,4 @@ def test_rules(repo, run):
 
 
 def test_sprint4_commands_exist():
-    assert {"report", "backup"} <= set(cli.commands)
+    assert {"report", "backup", "purge"} <= set(cli.commands)

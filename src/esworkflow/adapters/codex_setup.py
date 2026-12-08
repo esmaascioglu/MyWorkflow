@@ -103,9 +103,9 @@ def brain_config_block(mcp_exe: Path) -> str:
     )
 
 
-def merge_config(existing: str, block: str) -> str:
-    """Remove the `[mcp_servers.brain]` tables from TOML text (keeping comments and every other
-    table), then append the brain block."""
+def remove_brain_config(existing: str) -> str:
+    """TOML text without the `[mcp_servers.brain]` tables (comments and every other table
+    are kept)."""
     out: list[str] = []
     skipping = False
     for line in existing.splitlines():
@@ -115,7 +115,27 @@ def merge_config(existing: str, block: str) -> str:
             skipping = header == "mcp_servers.brain" or header.startswith("mcp_servers.brain.")
         if not skipping:
             out.append(line)
-    text = "\n".join(out).rstrip()
+    return "\n".join(out).rstrip()
+
+
+def remove_brain_hooks(existing: dict) -> dict:
+    """hooks.json content without the brain hooks; events left empty are dropped."""
+    out = dict(existing)
+    hooks = {}
+    for name, entries in (existing.get("hooks") or {}).items():
+        kept = [e for e in entries if not _is_ours(e)]
+        if kept:
+            hooks[name] = kept
+    if hooks:
+        out["hooks"] = hooks
+    else:
+        out.pop("hooks", None)
+    return out
+
+
+def merge_config(existing: str, block: str) -> str:
+    """Remove the `[mcp_servers.brain]` tables from TOML text, then append the brain block."""
+    text = remove_brain_config(existing)
     merged = (text + "\n\n" if text else "") + block
     tomllib.loads(merged)  # never write a file Codex cannot read
     return merged
