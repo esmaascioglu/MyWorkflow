@@ -17,8 +17,8 @@ by EsWorkflow through `start_command` (see below):
 
 `git status --porcelain` of the test project before the run: one modified tracked file that
 predates the run (the developer's own change, left alone at their request). After every step,
-and at the end: the same, and nothing else. The one test edit (step 6) was undone with
-`git restore`.
+and at the end: the same, and nothing else. The one test edit of this run (step 6) was undone
+with `git restore`; run 2 made one more, also undone.
 
 ### 1–2. Servers and `es embed run`
 
@@ -68,7 +68,6 @@ anchored with the function's current hash):
 | Card of the node | summary from the note, both invariants, the open question |
 | One-line change to the function body, `es index` | `es mem stale` lists the note; the summary, both invariants and the question carry `(stale)` |
 | `git restore`, `es index` | no stale notes |
-| Review packet (follow-up, same day): a session edits the function, `review_start` | `invariants` lists both of the note's invariants for the node, marked `stale: true` (the edit changed the anchored code); the function is in `changed_nodes`. Edit undone, no stale notes |
 
 ### 7. Enrichment
 
@@ -106,7 +105,21 @@ is getting smaller; to watch in sprint 4.
 | 3. The MCP server's start-up log lines were lost (no tool call had opened `mcp.log` yet) | The start thread opens the log first (`76583ea`) |
 | Branch review (ultrareview), 10 findings: hosted `allow_paths` bypassed by the benchmark and lesson matching and matched by string prefix; hosted models never ready; model changes under one key kept old vectors or crashed; review could hang for minutes on a stuck server; vault notes could overwrite or delete a CLI flag; a `doc_id` change broke the sync; session start could lose the handoff; `--role` ignored; a crashing job retried forever | All verified and fixed, one test each, every test failing on the old code (`55867d8`) |
 
-### Acceptance criteria of sprint 3
+## Run 2 — 2026-12-07 (follow-up: note invariants in the review packet)
+
+EsWorkflow commit: `dae7b80`. Same machine, servers and test branch as run 1.
+`git status --porcelain` before and after: only the developer's pre-existing modified file.
+
+| Check | Result |
+|---|---|
+| A session edits the noted function on the test branch (post-edit gate), then `review_start` | `invariants` lists both of the note's invariants for the node, marked `stale: true` (the edit changed the anchored code); the function is in `changed_nodes` |
+| Cleanup | edit undone with `git restore`, `es index`: no stale notes |
+
+The packet's `changed_nodes` also lists the node in the developer's pre-existing modified file: the
+review covers every uncommitted change in the working tree, not only the session's own edits
+(sprint 2 design).
+
+## Acceptance criteria of sprint 3
 
 | Criterion | Result |
 |---|---|
@@ -116,7 +129,7 @@ is getting smaller; to watch in sprint 4.
 | `locate` hybrid, keyword fallback when the server is down | yes (step 5) |
 | Same text embedded once; a rebuild makes no model call | yes (fixture test; step 8) |
 | No SQLite extensions: clear message, keyword search works | fixture test only; this machine's Python loads extensions |
-| Hand-written note reaches card and review packet after sync | yes: card and review packet (step 6) |
+| Hand-written note reaches card and review packet after sync | yes: card (run 1, step 6) and review packet (run 2) |
 | Changed node makes its note stale, card shows the marker | yes (step 6) |
 | Enrichment: only `[inferred]`/`[question]`, never overwrites an edited note | fixture tests; not run on the test project (step 7) |
 | `es init` returns after the keyword index; the rest in the background | yes (step 8, through `es index --rebuild`) |
