@@ -71,8 +71,7 @@ anchored with the function's current hash):
 
 ### 7. Enrichment
 
-Not run: the developer has not switched it on for this project (it would send the project's
-code to the agent provider).
+Run later the same day, with the developer's agreement: see run 3.
 
 ### 8. Fresh brain (`es index --rebuild`; the embedding cache is kept)
 
@@ -119,6 +118,30 @@ The packet's `changed_nodes` also lists the node in the developer's pre-existing
 review covers every uncommitted change in the working tree, not only the session's own edits
 (sprint 2 design).
 
+## Run 3 — 2026-12-07 (enrichment, step 7)
+
+EsWorkflow commits: `83e66ac` (first and second run), `5a3be11` (re-run after problem 4),
+`7139dd4` (selection after problem 5). Agreed by the developer: the code of the selected nodes is
+sent to the agent provider. Command: the Claude CLI in print mode with the subscription login (API
+key variables removed). `[enrich] enabled` stayed off, so nothing was queued in the background.
+`git status --porcelain` before and after: only the developer's pre-existing modified file.
+
+| Check | Result |
+|---|---|
+| `es enrich run --max-nodes 20` | 20 notes written, 20 model calls, 0 failed, 176.4 s (about 8.8 s per node) |
+| Claim labels in the 20 notes | 198 claims: 138 `[inferred]`, 60 `[question]`; no line with another label |
+| Second run | 0 model calls, all 20 from the cache |
+| Cached re-run after problem 4 was fixed | 0 written, 20 unchanged; no file content or mtime changed |
+| Enrichment of the node with the person's note (run 1, step 6) | the person's note is untouched (same hash); enrichment wrote only its own note for the node, which replaces the skeleton note (1 model call) |
+| Selection after problem 5 was fixed (no model call) | 20 nodes picked, none in a test file |
+
+Model calls in total: 21 (20 nodes, plus 1 for the node with the person's note).
+
+| Problem | Fix |
+|---|---|
+| 4. A cached re-run rewrote all 20 notes with identical text: new mtimes, so the session-start hook queued a needless vault sync, and the report said "20 written" | A note whose text would not change is not written; the report counts it as `unchanged`. Fixture test (`5a3be11`) |
+| 5. 4 of the 20 nodes picked by caller count were helpers in test files (every test calls them) | Selection leaves out code in test files; flagged nodes still come first. Fixture test with a helper called by 12 tests, which the old selection picked first (`7139dd4`) |
+
 ## Acceptance criteria of sprint 3
 
 | Criterion | Result |
@@ -131,6 +154,6 @@ review covers every uncommitted change in the working tree, not only the session
 | No SQLite extensions: clear message, keyword search works | fixture test only; this machine's Python loads extensions |
 | Hand-written note reaches card and review packet after sync | yes: card (run 1, step 6) and review packet (run 2) |
 | Changed node makes its note stale, card shows the marker | yes (step 6) |
-| Enrichment: only `[inferred]`/`[question]`, never overwrites an edited note | fixture tests; not run on the test project (step 7) |
+| Enrichment: only `[inferred]`/`[question]`, never overwrites an edited note | yes (run 3); overwriting an edited enriched note: fixture test |
 | `es init` returns after the keyword index; the rest in the background | yes (step 8, through `es index --rebuild`) |
 | Hook p95 under 200 ms | yes: 114 ms fixture, 174–180 ms test project |
