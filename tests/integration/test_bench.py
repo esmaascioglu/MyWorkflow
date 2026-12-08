@@ -53,6 +53,12 @@ def test_bench_two_models(brain, two_models):
     assert "| good | vec |" in report and "| bad | vec |" in report and "| - | fts |" in report
     assert "## Worst queries for `good` (hybrid)" in report
     assert not store.table_exists(brain.db, "bench_good")
+    latest = bench.read_latest(brain.ctx)
+    assert set(latest) == {"code"} and latest["code"]["queries"] == len(EVALS)
+    assert [m["key"] for m in latest["code"]["models"]] == ["good", "bad"]
+    assert latest["code"]["models"][0]["hybrid"]["recall"]["5"] == round(
+        good.modes["hybrid"].recall[5], 4
+    )
     # a second run takes every vector from the cache
     requests = two_models[0].requests
     again = bench.run_bench(brain.ctx, ["good"])

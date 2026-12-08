@@ -190,6 +190,29 @@ def own_latest(ctx, session_id: str) -> Handoff | None:
     return _handoff(row) if row else None
 
 
+RATINGS = ("good", "bad")
+
+
+def rate(ctx, rating: str, handoff_id: int | None = None) -> Handoff:
+    """The developer's verdict on a handoff after resuming from it. Without an id: the newest
+    handoff a session has read (consumed), else the newest handoff."""
+    if rating not in RATINGS:
+        raise MemoryInputError("rating is good or bad")
+    if handoff_id is not None:
+        row = ctx.conn.execute("SELECT * FROM handoffs WHERE id = ?", (handoff_id,)).fetchone()
+        if row is None:
+            raise MemoryInputError(f"no handoff {handoff_id}")
+    else:
+        row = ctx.conn.execute(
+            "SELECT * FROM handoffs ORDER BY consumed_by IS NULL, created_at DESC, id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            raise MemoryInputError("no handoff yet")
+    with db.transaction(ctx.conn):
+        ctx.conn.execute("UPDATE handoffs SET rating = ? WHERE id = ?", (rating, row["id"]))
+    return _handoff(row)
+
+
 def latest(ctx) -> Handoff | None:
     row = ctx.conn.execute(
         "SELECT * FROM handoffs ORDER BY created_at DESC, id DESC LIMIT 1"

@@ -261,7 +261,55 @@ def run_bench(
                 store.drop_table(ctx.conn, table)
     bench = BenchResult(queries, skipped, tuple(ks), fts, results, role=role)
     bench.report_path = write_report(ctx, bench)
+    write_latest(ctx, bench)
     return bench
+
+
+LATEST = "latest.json"
+
+
+def _mode_dict(mode: ModeResult) -> dict:
+    return {
+        "recall": {str(k): round(v, 4) for k, v in mode.recall.items()},
+        "mrr": round(mode.mrr, 4),
+        "p50_ms": round(mode.p50_ms, 1),
+        "p95_ms": round(mode.p95_ms, 1),
+    }
+
+
+def write_latest(ctx, bench: BenchResult) -> Path:
+    """`.es/vault/_bench/latest.json`: the newest result of each role, for `es report`."""
+    from esworkflow.vault.files import vault_dir, write_atomic
+
+    path = vault_dir(ctx) / "_bench" / LATEST
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data = data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        data = {}
+    data[bench.role] = {
+        "date": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "branch": ctx.branch,
+        "queries": len(bench.queries),
+        "ks": list(bench.ks),
+        "fts": _mode_dict(bench.fts),
+        "models": [
+            {"key": m.key, "error": m.error, **{n: _mode_dict(r) for n, r in m.modes.items()}}
+            for m in bench.models
+        ],
+    }
+    write_atomic(path, json.dumps(data, indent=2) + "\n")
+    return path
+
+
+def read_latest(ctx) -> dict:
+    from esworkflow.vault.files import vault_dir
+
+    try:
+        data = json.loads((vault_dir(ctx) / "_bench" / LATEST).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def table_lines(bench: BenchResult) -> list[str]:

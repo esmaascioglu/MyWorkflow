@@ -834,12 +834,18 @@ def enrich_status_cmd() -> None:
 # ---- memory ------------------------------------------------------------------------------
 
 
-@cli.command()
+@cli.group(invoke_without_command=True)
 @click.option("--json", "as_json", is_flag=True)
-def handoff(as_json: bool) -> None:
-    """Print the newest handoff."""
+@click.pass_context
+def handoff(click_ctx: click.Context, as_json: bool) -> None:
+    """Print the newest handoff. `es handoff rate good|bad` rates one.
+
+    Example: es handoff --json
+    """
     from esworkflow.memory.handoff import handoff_text, latest
 
+    if click_ctx.invoked_subcommand is not None:
+        return
     ctx = open_brain()
     h = latest(ctx)
     if h is None:
@@ -849,6 +855,62 @@ def handoff(as_json: bool) -> None:
         click.echo(json.dumps(h.as_dict(), indent=2))
         return
     click.echo(handoff_text(h))
+
+
+@handoff.command("rate")
+@click.argument("rating", type=click.Choice(["good", "bad"]))
+@click.option("--id", "handoff_id", type=int, default=None, help="Handoff id (default: newest).")
+def handoff_rate(rating: str, handoff_id: int | None) -> None:
+    """Rate the handoff you resumed from: did it get you going again?
+
+    Example: es handoff rate good
+    """
+    from esworkflow.memory import MemoryInputError
+    from esworkflow.memory.handoff import rate
+
+    ctx = open_brain()
+    try:
+        h = rate(ctx, rating, handoff_id)
+    except MemoryInputError as exc:
+        fail(str(exc))
+    click.echo(f"handoff {h.id} ({h.created_at}, {h.goal[:60]}) rated {rating}")
+
+
+# ---- report ------------------------------------------------------------------------------
+
+
+@cli.command()
+@click.option("--weeks", type=click.IntRange(1, 104), default=4, show_default=True)
+@click.option("--provider", type=click.Choice(["claude", "codex"]), default=None)
+@click.option("--json", "as_json", is_flag=True)
+@click.option("--out", "out", type=click.Path(dir_okay=False, path_type=Path), default=None)
+@click.option("--set-baseline", is_flag=True, help="Store these numbers as the baseline.")
+def report(
+    weeks: int, provider: str | None, as_json: bool, out: Path | None, set_baseline: bool
+) -> None:
+    """Agent quality, guardrail quality, retrieval and memory, by ISO week and provider.
+
+    Rates show their counts; a rate with nothing to divide by is n/a.
+
+    Example: es report --weeks 4 --out report.md
+    """
+    from esworkflow.report.report import build_report, render
+    from esworkflow.report.report import set_baseline as store_baseline
+
+    ctx = open_brain()
+    data = build_report(ctx, weeks=weeks, provider=provider)
+    text = render(data)
+    if out is not None:
+        out.write_text(text, encoding="utf-8")
+    if as_json:
+        click.echo(json.dumps(data, indent=2))
+    elif out is None:
+        click.echo(text, nl=False)
+    else:
+        click.echo(f"wrote {out}")
+    if set_baseline:
+        stored = store_baseline(ctx, data)
+        click.echo(f"baseline stored ({stored['stored_at']})", err=as_json)
 
 
 @cli.group()

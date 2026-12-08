@@ -133,7 +133,5 @@ def test_rules(repo, run):
     assert run(repo, "rule", "remove", "r-002").exit_code == 0
 
 
-def test_later_commands_do_not_exist():
-    names = set(cli.commands)
-    for later in ("report", "backup", "purge"):  # sprint 4
-        assert later not in names
+def test_sprint4_commands_exist():
+    assert "report" in set(cli.commands)

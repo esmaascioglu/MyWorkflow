@@ -113,3 +113,30 @@ def test_check_staged_logs_mistake_for_session(brain, run):
     assert row["session_id"] == "s1" and row["detected_by"] == "check"
     run("check", "--staged")
     assert brain.db.execute("SELECT count(*) FROM mistakes").fetchone()[0] == 1
+
+
+def test_report_cli(brain, monkeypatch, tmp_path):
+    monkeypatch.chdir(brain.repo)
+    runner = CliRunner()
+    out = runner.invoke(cli, ["report", "--weeks", "2"], catch_exceptions=False)
+    assert out.exit_code == 0 and "## Agent quality" in out.output
+    data = json.loads(runner.invoke(cli, ["report", "--json"], catch_exceptions=False).output)
+    assert len(data["weeks"]) == 4 and data["agent"]["total"]["sessions"] == 0
+    md = tmp_path / "r.md"
+    written = runner.invoke(cli, ["report", "--out", str(md), "--set-baseline"])
+    assert written.exit_code == 0 and "baseline stored" in written.output
+    assert md.read_text().startswith("# EsWorkflow report")
+    again = runner.invoke(cli, ["report"], catch_exceptions=False)
+    assert "| change" in again.output
+
+
+def test_handoff_rate_cli(brain, monkeypatch):
+    monkeypatch.chdir(brain.repo)
+    runner = CliRunner()
+    none = runner.invoke(cli, ["handoff", "rate", "good"])
+    assert none.exit_code != 0 and "no handoff yet" in none.output
+    handoff.write_handoff(brain.ctx, None, goal="lower floors")
+    rated = runner.invoke(cli, ["handoff", "rate", "good"], catch_exceptions=False)
+    assert rated.exit_code == 0 and "rated good" in rated.output
+    assert brain.db.execute("SELECT rating FROM handoffs").fetchone()[0] == "good"
+    assert "lower floors" in runner.invoke(cli, ["handoff"]).output
