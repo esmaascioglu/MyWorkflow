@@ -54,10 +54,10 @@ def mistake(conn, mid, sid, provider, kind, by, at, lesson=None):
 
 
 def hook(conn, sid, provider, event, decision, nodes, at, ms, tokens=0, cards=0, hits=0,
-         error=None):  # fmt: skip
+         error=None, misses=0):  # fmt: skip
     insert(conn, "hook_log", session_id=sid, provider=provider, event=event,
            node_ids=json.dumps(nodes), decision=decision, tokens_added=tokens, cards=cards,
-           cache_hits=hits, ms=ms, error=error, created_at=at)  # fmt: skip
+           cache_hits=hits, cache_misses=misses, ms=ms, error=error, created_at=at)  # fmt: skip
 
 
 @pytest.fixture
@@ -90,7 +90,9 @@ def fixed(tmp_path):
     hook(c, "c1", "claude", "post-edit", "none", ["n1"], "2026-12-08T09:05:00Z", 20)  # allowed
     hook(c, "c1", "claude", "pre-edit", "ask", ["n2"], "2026-12-08T09:08:00Z", 30)
     hook(c, "c1", "claude", "post-edit", "none", ["n2"], "2026-12-08T09:12:00Z", 40)  # 240 s
-    hook(c, "c1", "claude", "pre-edit", "allow", ["n1"], "2026-12-08T09:15:00Z", 50, 400, 2, 1)
+    # three cards looked up (two cached), one sent: the hit rate is 2 of 3 lookups, not of cards
+    hook(c, "c1", "claude", "pre-edit", "allow", ["n1"], "2026-12-08T09:15:00Z", 50, 400, 1, 2,
+         misses=1)  # fmt: skip
     hook(c, "c1", "claude", "pre-edit", "deny", [], "2026-12-08T09:16:00Z", 60)  # path rule
     hook(c, "c1", "claude", "stop", "block", [], "2026-12-08T09:50:00Z", 70, error="boom")
     hook(c, "c2", "claude", "session-start", "none", [], "2026-12-08T10:00:00Z", 5, 100)
@@ -194,7 +196,7 @@ def test_guardrail_numbers(fixed):
     assert (g["hook_errors"], g["hook_calls"]) == (1, 12)
     assert (g["context_added_mean"], g["context_added_p95"]) == (266.7, 400)
     assert g["card_use"] == r(3, 4, 0.75)
-    assert g["card_cache_hit_rate"] == r(2, 3, 0.6667)
+    assert g["card_cache_hit_rate"] == r(3, 4, 0.75)  # hits of lookups, not of cards sent
     codex = report["guardrail"][f"{W49} codex"]
     assert codex["stop_approval_rate_claude"] == r(0, 0, None)
     assert codex["red_flag_stops"] == 2

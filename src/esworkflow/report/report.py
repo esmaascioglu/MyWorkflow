@@ -257,8 +257,11 @@ def guardrail_metrics(data: Data, in_group) -> dict:
         "context_added_mean": round(statistics.fmean(sums), 1) if sums else None,
         "context_added_p95": percentile(sums, 0.95),
         "card_use": rate(used, len(cards)),
+        # hits over lookups: a card is looked up even when it is then not sent (already in the
+        # session, over budget), so dividing by cards sent can exceed 1
         "card_cache_hit_rate": rate(
-            sum(h["cache_hits"] for h in hooks), sum(h["cards"] for h in hooks)
+            sum(h["cache_hits"] for h in hooks),
+            sum(h["cache_hits"] + (h["cache_misses"] or 0) for h in hooks),
         ),
     }
 

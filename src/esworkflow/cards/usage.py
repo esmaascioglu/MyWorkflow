@@ -59,6 +59,7 @@ def context_report(ctx, session_id: str | None = None) -> dict:
         "by_event": events,
         "full_cards": counts.get("full", 0),
         "brief_cards": counts.get("brief", 0),
+        "unrecorded_cards": counts.get("unknown", 0),  # sent before migration 004
         "budget_tokens": budget,
         "budget_share_used": round(used / budget, 3) if budget else None,
         "brief_only": used >= budget,
@@ -73,7 +74,12 @@ def render(report: dict) -> str:
         f"budget: {report['budget_tokens']} tokens, "
         + (f"{share:.0%} used" if share is not None else "n/a")
         + (" (brief cards only from now on)" if report["brief_only"] else ""),
-        f"cards sent: {report['full_cards']} full, {report['brief_cards']} brief",
+        f"cards sent: {report['full_cards']} full, {report['brief_cards']} brief"
+        + (
+            f", {report['unrecorded_cards']} of unrecorded size (sent before version 0.1.0)"
+            if report.get("unrecorded_cards")
+            else ""
+        ),
         "by event:",
     ]
     lines += [

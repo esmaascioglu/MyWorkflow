@@ -99,3 +99,19 @@ def test_context_report_without_sessions(brain, monkeypatch):
     monkeypatch.chdir(brain.repo)
     out = CliRunner().invoke(cli, ["check", "--context"])
     assert out.exit_code != 0 and "no session recorded yet" in out.output
+
+
+def test_context_report_counts_cards_sent_before_0_1_0(brain):
+    """Acceptance (sprint 4): rows written before migration 004 have no detail or tokens; they
+    were counted as neither full nor brief, so a session with a card showed none."""
+    ctx = brain.ctx
+    sessions.touch(ctx, "old-1", "claude")
+    ctx.conn.execute(
+        "INSERT INTO session_cards(session_id, node_id, card_hash) VALUES ('old-1', ?, 'h')", (APR,)
+    )
+    report = usage.context_report(ctx, "old-1")
+    assert (report["full_cards"], report["brief_cards"], report["unrecorded_cards"]) == (0, 0, 1)
+    assert report["largest_cards"] == []
+    assert "0 full, 0 brief, 1 of unrecorded size" in usage.render(report)
+    sessions.touch(ctx, "new-1", "claude")
+    assert "unrecorded" not in usage.render(usage.context_report(ctx, "new-1"))
