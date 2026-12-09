@@ -1,119 +1,150 @@
 # EsWorkflow
 
-A local "brain" for AI coding agents. It turns a Python codebase into a code graph, writes a
-vault of short notes about it, and uses both to guard the edits that Claude Code makes: code that
-you flag red stops the agent and asks you, code flagged orange gives the agent a short card
-about the code before it edits.
+A local "brain" for AI coding agents (Claude Code and Codex) working on Python code. It turns the
+codebase into a code graph with history, keeps a vault of short notes about it, and uses both to
+guard the agent's edits:
+
+- code you flag **red** stops the agent and asks you before it is edited;
+- code flagged **orange** gives the agent a short card (callers, invariants, past mistakes) first;
+- hard rules deny paths, require invariants or run tests;
+- a session that changed code reviews itself before it may end, and leaves a handoff for the next;
+- mistakes are logged, repeated ones become lessons, and `es report` measures all of it.
 
 Everything stays on your machine, in one folder that git ignores. EsWorkflow never changes a file
 that git tracks, and it never imports or runs the code it indexes: it parses files as text.
 
-Status: sprint 3. Sprint 1 built the graph, the skeleton vault, keyword search, flags, path rules,
-the Claude Code edit gates and `es check`. Sprint 2 added the `brain` MCP server (eleven tools),
-node cards with memories and past mistakes, shared memory, the end-of-session review, four skills
-and the Codex adapter. Sprint 3 adds optional embeddings with hybrid search, a benchmark to choose
-a model, vault sync for notes you write in Obsidian, stale notes, similar mistakes by vector,
-enrichment, and background jobs. See `docs/sprints/`.
+Version 0.1.0. Design: `docs/product-spec.md`; internals: `docs/ARCHITECTURE.md`; changes:
+`CHANGELOG.md`.
 
 ## Install
 
-Python 3.11 or newer and `git` are needed. macOS and Linux.
+Python 3.11 or newer and `git`. macOS (arm64, x86_64) and Linux.
 
 ```sh
 uv tool install .          # installs the `es`, `es-hook` and `es-mcp` commands
-# or, for development:
-uv sync && uv run es --version
+es --version
 ```
 
-## Use
+For development: `uv sync && uv run es --version`.
 
-Run these inside any git repository that contains Python code:
+Vectors (optional, see below) need a Python that can load SQLite extensions. The python.org macOS
+installers cannot; a Python from `uv python install` or Homebrew can.
+
+## Quick start
+
+Inside a git repository with Python code:
 
 ```text
-es init --scope apps/shop     # builds .es/, the code graph, a skeleton vault, a keyword index
-es status                     # node, edge and note counts
+es init --scope apps/shop     # .es/, the code graph, a skeleton vault, a keyword index
+es status                     # counts and a health block with a fix per problem
+es why shop.pricing.rules.apply_pricing_rules
 es impact shop/pricing/rules.py
-es flag shop.api.routes.get_offer red --reason "public offer endpoint"
-es cc                         # starts Claude Code with the pre-edit and post-edit gates attached
+es flag shop.pricing.rules.apply_pricing_rules red --reason "prices customers pay"
+es cc                         # Claude Code with the brain attached
 ```
 
-`--scope` may be given several times and defaults to the whole repository (`.`). An agent edit
-that touches a red-flagged node, or a function that calls or is called by one, now shows Claude
-Code's permission prompt with the reason. Orange flags add a node card to the agent's context.
+`--scope` may be given several times and defaults to the whole repository. Every command has
+`--help` with an example.
 
-Other commands:
+## Working with Claude Code
+
+`es cc [ARGS]` runs `claude --settings .es/adapters/claude/settings.json --mcp-config
+.es/adapters/claude/mcp.json --append-system-prompt-file .es/adapters/instructions.md` plus your
+arguments (`es cc --continue`). It writes these files with `es setup claude` when they are
+missing. Nothing is written to `.claude/` in the repository, so a plain `claude` there runs
+without the brain.
+
+The session gets:
+
+- **hooks** (`es-hook`): before an edit, the gates; after it, the graph update; at start, the last
+  handoff; at stop, the review requirement; at compaction and end, the episode and handoff;
+- **the `brain` MCP server** (`es-mcp`), eleven tools: `locate`, `node_card`, `impact`,
+  `history`, `note_add`, `mistake_log`, `mistake_get`, `handoff_read`, `handoff_write`,
+  `review_start`, `review_submit`;
+- **four skills** at user level (`~/.claude/skills/brain-*`): edit, notes, review, handoff. A skill
+  folder that es did not write is never overwritten.
+
+## Working with Codex
+
+`es cx [ARGS]` starts Codex. `es setup codex` writes `.codex/hooks.json` and `.codex/config.toml`
+in the repository root, only when git does not track them; existing untracked files are merged
+and backed up to `.es/adapters/codex/backup/`. Both are listed in `.git/info/exclude`. Skills go
+to `~/.agents/skills/brain-*`.
+
+Codex runs project hooks only after you trust them: run `/hooks` in Codex once. Codex cannot show
+a permission prompt from a hook, so a red flag denies the patch; allow one edit with
+`es approve <node or file>`.
+
+## Flags, rules and approvals
 
 | Command | What it does |
 |---|---|
-| `es index [--rebuild]` | Catch up with the working tree, refresh notes and chunks |
-| `es why TARGET` | Kind, place, flag, callers, callees and tests of a node or file |
-| `es history [TARGET]` | Versions of a node or file, or the last snapshots |
-| `es flag [NODE LEVEL --reason TEXT]` | List flags, or set `red`, `orange`, `watch`, or `none` to remove |
-| `es rule add --kind path --deny GLOB --text TEXT` | A hard rule: agents may not write matching paths |
-| `es rule list`, `es rule remove ID` | Built-in rules `r-000` (no edits in `.es/`) and `r-001` (no edits outside the repo) cannot be removed |
-| `es check [TARGET] [--staged] [--strict]` | Brain folder, path rules, red flags and syntax of your changes |
-| `es check --install-hook` | Adds a git pre-commit hook that runs `es check --staged` |
-| `es setup claude` | Writes the Claude Code hook settings, MCP config and skills (done by `es cc` when missing) |
-| `es setup codex`, `es cx [ARGS]` | The same for Codex |
-| `es approve TARGET [--minutes N]`, `es approve --list` | Allow one edit of a red-flagged node or file |
-| `es handoff [--json]` | The newest handoff |
-| `es note add TEXT [--node ID]` | A fact from you, shown on the node's card |
-| `es mistake add --kind K --what TEXT [--node ID] [--detected-by user\|reviewer\|ci]`, `es mistake list` | Log a mistake a person or CI found |
-| `es lesson list`, `es lesson accept ID`, `es lesson reject ID` | Repeated mistakes; accepting one creates a review rule |
-| `es rule add --kind review --node ID --text TEXT` | An invariant for cards and the session review |
-| `es mem search TEXT` | Hybrid search over notes, claims, episodes and mistakes |
-| `es mem sync`, `es mem stale`, `es mem verify NOTE` | Vault sync and stale notes |
-| `es embed run`, `es embed use MODEL` | Embeddings (optional) |
-| `es bench init`, `es bench embed --models A,B` | Choose an embedding model on your own code |
-| `es enrich run`, `es enrich status` | Inferred notes by a language model (off by default) |
-| `es jobs run`, `es jobs list`, `es jobs stop` | Background jobs |
+| `es flag NODE red\|orange\|watch --reason TEXT` | Red asks you before an edit of the node, its callers or callees; orange sends a card; watch only records. `none` removes; `es flag` lists |
+| `es approve TARGET [--minutes N]` | Allow one edit of a red node or file within N minutes (Codex cannot show a prompt) |
+| `es rule add --kind path --deny GLOB --text TEXT` | Agents may not write matching paths |
+| `es rule add --kind review --node ID --text TEXT` | An invariant: shown on cards, checked by the session review |
+| `es rule add --kind test --command CMD --paths GLOB --text TEXT` | A test that must pass when matching code changes; `es check` runs it, the review requires it |
+| `es rule list`, `es rule remove ID` | Built-in `r-000` (no edits in `.es/`) and `r-001` (no edits outside the repository) stay |
+| `es check [--staged] [--strict] [--no-tests]` | Brain folder, path rules, test rules, red flags, syntax and graph freshness of your changes |
+| `es check --install-hook` | A git pre-commit hook that runs `es check --staged` |
+| `es check --context [--session ID]` | How much hook context a session received, against its budget |
 
-`es cc` runs `claude --settings .es/adapters/claude/settings.json --mcp-config
-.es/adapters/claude/mcp.json --append-system-prompt-file .es/adapters/instructions.md`. Nothing is
-written to `.claude/` in the repository, so a plain `claude` session there runs without the brain.
+Test rules run without a shell, with a timeout (300 s unless `--timeout`), from the repository root
+or `--cwd`. A failing test rule fails `es check` and logs a `broke_invariant` mistake for the
+sessions that touched the code.
 
-`es cx` starts Codex. `es setup codex` writes `.codex/hooks.json` and `.codex/config.toml` in the
-repository root (only when git does not track them; existing untracked files are merged and backed
-up to `.es/adapters/codex/backup/`) and lists both in `.git/info/exclude`. Codex runs project hooks
-only after you trust them: run `/hooks` in Codex once. Codex cannot show a permission prompt from a
-hook, so a red flag denies the patch; allow one edit with `es approve <node or file>`.
+Hook context has two budgets: `cards.hook_budget_tokens` per edit and a session budget of
+`cards.session_share` (5%) of `cards.context_window_tokens` (200,000). A session at its budget
+receives brief cards only; red flags still stop edits.
 
-`es setup claude` and `es setup codex` also install four skills at user level
-(`~/.claude/skills/brain-*` and `~/.agents/skills/brain-*`). A skill folder that es did not write
-is never overwritten.
+## The review, the mistake log and the report
 
-### Sessions, review and handoff
-
-- At session start the agent gets the handoff of the previous session (from either client).
-- Before an edit it gets node cards: flag, invariants, callers, the last mistakes, recent notes.
 - A session that changed code cannot end until it ran the review (`review_start`,
-  `review_submit`); after two blocked stops es gives up, logs a mistake and writes a handoff.
-- Generated files: `.es/vault/90-Sessions/handoff.md` and `.es/vault/95-Memory/past-mistakes.md`.
+  `review_submit`): changed nodes, their callers, invariants and required tests. After two blocked
+  stops es gives up, logs a mistake and writes a handoff.
+- The next session, in either client, starts with that handoff. Rate it with
+  `es handoff rate good|bad`.
+- Mistakes the agent reports are logged by the review. Log the ones it missed yourself:
+  `es mistake add --kind missed_caller --what "..." --node ID --detected-by user`.
+- Mistakes of one kind on the same code (or, with embeddings, similar ones) add up to a lesson. `es lesson list`; `es lesson
+  accept ID [--as test --command CMD]` turns it into a review or test rule.
+- `es report [--weeks 4] [--provider claude|codex] [--out FILE]` prints agent quality (escaped,
+  self-caught and repeated mistakes), guardrail quality (stop approvals, hook latency), retrieval
+  and memory, per ISO week and provider. `--set-baseline` stores the numbers to compare against.
+  The measurement routine is in `docs/eval/README.md`.
 
-Known limit: the MCP server does not receive a session id from the client, so it uses the newest
-open session of that client in the worktree. Two sessions of the same client in the same worktree
-at the same time cannot be told apart; run parallel sessions in separate worktrees
-(`git worktree add`).
+Generated vault files: `.es/vault/90-Sessions/handoff.md` and `.es/vault/95-Memory/past-mistakes.md`.
 
-## Embeddings and hybrid search (optional)
+## Notes, search and enrichment
 
-Everything works without embeddings: `locate` and `es mem search` then use keyword search.
-EsWorkflow never loads a model itself; it talks HTTP to an embedding server that you start, on
-any machine, through the OpenAI-compatible `/v1/embeddings` route.
+- Write notes in `.es/vault` (open it in Obsidian) with YAML front matter (`anchors.node_ids`,
+  `summary`, `contract.invariants`, ...) and claim lines such as
+  `- Floors come from config [verified] ^c-001`. `es mem sync` (also run by `es index` and the
+  review) brings them into cards. Notes you edit are never overwritten.
+- A note with `anchors.node_hashes` becomes stale when that code changes. `es mem stale` lists
+  them; `es mem verify NOTE` records that you checked one.
+- `es note add TEXT --node ID` stores a fact; `es mem search TEXT` searches notes, claims,
+  episodes and mistakes.
+- `es enrich run [--max-nodes N]` asks a language model (by default the Claude CLI in print mode,
+  without tools) to describe important nodes as `[inferred]` claims. It sends their code to that
+  provider. es removes `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the command's
+  environment, so a subscription login is used, not a pay-per-use key (unless `[enrich]
+  allow_api_key = true`). Off unless you run it or set `[enrich] enabled = true`.
+
+## Embeddings (optional)
+
+Everything works without embeddings: search is then keyword only. EsWorkflow never loads a model;
+it calls an embedding server through the OpenAI-compatible `POST /v1/embeddings` route.
 
 | Server | Where it runs | Start (check the server's own help for current flags) |
 |---|---|---|
-| llama.cpp `llama-server` | macOS, Linux, Windows; CPU or GPU | `llama-server -m <model>.gguf --embeddings --pooling <mode> --port 8080` |
-| vLLM | Linux with an NVIDIA GPU; Apple Silicon only through the vllm-metal backend (embedding support experimental) | `vllm serve <model> --runner pooling` |
+| llama.cpp `llama-server` | macOS, Linux, Windows; CPU or GPU | `llama-server -m <model>.gguf --embeddings --pooling <mode> --port 8081` |
+| vLLM | Linux with an NVIDIA GPU (Apple Silicon only through vllm-metal, experimental) | `vllm serve <model> --runner pooling` |
 | Ollama and other OpenAI-compatible servers | varies | base URL ending in `/v1` |
 | A hosted provider | anywhere | needs an API key; sends chunk text off the machine |
 
-`llama-server` is the reference setup because it behaves the same on every machine; use the
-pooling mode the model's publisher recommends. Then, in `.es/config.toml` (es init writes these
-sections commented out):
-
-EsWorkflow uses two roles: a **code** model for code chunks and code search, and a **text**
-model for notes, claims, episodes and mistakes (`active` sets one model for both):
+`llama-server` is the reference setup. There are two roles: a **code** model for code chunks,
+mistakes and claims, and a **text** model for notes and episodes. In `.es/config.toml`:
 
 ```toml
 [embed]
@@ -121,92 +152,77 @@ code = "code-local"
 text = "text-local"
 
 [embed.models.code-local]
-base_url = "http://127.0.0.1:8081/v1"   # e.g. llama-server with a code embedding model
-model = "<code model id on that server>"
-kind = "local"
-
-[embed.models.text-local]
-base_url = "http://127.0.0.1:8082/v1"   # a second llama-server with a text embedding model
-model = "<text model id on that server>"
-kind = "local"
-```
-
-To have es start a local server that is down, give its model a `start_command` (a list of
-arguments, or one string):
-
-```toml
-[embed.models.code-local]
 base_url = "http://127.0.0.1:8081/v1"
 model = "<code model id on that server>"
-start_command = ["~/models/embed-servers.sh", "start"]   # or ["llama-server", "-m", ...]
+start_command = ["llama-server", "-m", "<code model>.gguf", "--embeddings", "--port", "8081"]
+
+[embed.models.text-local]
+base_url = "http://127.0.0.1:8082/v1"
+model = "<text model id on that server>"
 ```
 
-es runs it, detached and with its output in `.es/logs/embed-server.log`, when the brain MCP
-server starts with a session, and before `es jobs run` (embedding jobs), `es embed run`,
-`es embed use` and `es bench embed`, then waits until the server answers. It only starts servers
-whose `base_url` is on this machine, never from a hook, and runs one command once for models that
-share it. The server keeps running after the session ends; stop it yourself.
-
-"OpenAI-compatible" only names the HTTP request format (`POST /v1/embeddings`); `llama-server`,
-vLLM and Ollama all speak it locally, with no account and no cost. The code model also embeds
-mistakes and claims, so they can be compared with code (similar past mistakes, outdated claims).
+`start_command` is optional: es starts a local server that is down when the MCP server starts and
+before embedding commands, never from a hook. The server keeps running; stop it yourself.
 
 ```text
-es embed run                      # embed everything now (later runs embed only what changed)
-es bench init                     # template eval set in .es/evals/retrieval.jsonl
-es bench embed --models a,b       # code search: Recall@k, MRR, latency, throughput
-es bench embed --models c,d --role text   # the same for notes, claims, episodes, mistakes
-es embed use <model> --role code  # switch a role; the old model serves until the new is ready
-es jobs list                      # background work (es init and es index queue embedding)
+es embed run                                 # embed what has no vector yet (es index queues it)
+es bench init                                # template eval set in .es/evals/retrieval.jsonl
+es bench embed --models a,b [--role text]    # Recall@k, MRR, latency, throughput on your code
+es embed use <model> --role code             # switch; the old model serves until the new is ready
+es jobs list                                 # background work
 ```
 
-A hosted model (`kind = "hosted"`) takes `api_key_env` (the name of the variable that holds the
-key, never the key) and `allow_paths`: only chunks under those paths are sent. Session notes,
-mistakes and episodes have no path; they are sent only when `allow_paths` contains `"memory"`.
+Choose the model with the benchmark on your own code: write 30 or more real questions with the
+nodes that answer them into the eval set first. Search queries are cached, so a repeated query
+does not wait for the model.
 
-Vectors need a Python that can load SQLite extensions (`sqlite-vec`). The python.org macOS
-installers cannot; a Python from `uv python install` or Homebrew can. `es status` says when
-vectors are off for this reason; keyword search keeps working.
+A hosted model (`kind = "hosted"`) takes `api_key_env` (the name of the variable, never the key)
+and `allow_paths`: only chunks under those paths are sent; memory is sent only when `allow_paths`
+contains `"memory"`.
 
-## Notes you write, stale notes, enrichment
+## Where data lives and how it is protected
 
-- Write notes in `.es/vault` with YAML frontmatter (`anchors.node_ids`, `summary`,
-  `contract.invariants`, `relations`, `quality.gaps`, `flags`, ...) and claim lines such as
-  `- Floors come from config [verified] ^c-001`. `es mem sync` (also run by `es index`, the review
-  and, in the background, at session start) brings them into the cards and the review.
-- A note with `anchors.node_hashes` becomes stale when that code changes; cards mark its lines
-  `(stale)`. `es mem stale` lists them; `es mem verify <note>` stores the current hashes after you
-  checked the note.
-- `es enrich run [--max-nodes N]` asks a language model (by default the Claude CLI in print mode,
-  with no tools) to describe important nodes as `[inferred]` claims. It sends their code to your
-  agent provider. With a Claude subscription login it counts against the subscription's usage
-  limits, not money; es removes `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` from the
-  command's environment so a pay-per-use key is never used (unless `[enrich] allow_api_key =
-  true`). Answers are cached per code version; a note you edited is never overwritten. `[enrich] enabled = true` queues it from
-  `es init` and after reviews.
-
-## Where data lives
-
-- `<repository>/.es/` (in the main worktree; linked worktrees share it): `brain.db` (SQLite: graph
-  with history, flags, rules, notes registry, keyword index, hook log), `config.toml`, `vault/`
-  (open it in Obsidian), `adapters/` and `logs/`.
-- One line `.es/` in `.git/info/exclude`, so git ignores the folder. `.gitignore` is not touched.
-- With Codex: `.codex/hooks.json` and `.codex/config.toml` (also in `.git/info/exclude`).
+- `<main worktree>/.es/` (linked worktrees share it), mode 0700: `brain.db` (SQLite: the graph with
+  history, flags, rules, notes registry, search index, sessions, mistakes, hook log),
+  `config.toml`, `vault/`, `evals/`, `adapters/` and `logs/`.
+- One line `.es/` in `.git/info/exclude`; `.gitignore` is not touched.
+- With Codex: `.codex/hooks.json` and `.codex/config.toml`, also excluded.
 - Skills: `~/.claude/skills/brain-*/` and `~/.agents/skills/brain-*/`.
-- Optional: `.git/hooks/pre-commit`, only if you run `es check --install-hook`.
+- Optional: `.git/hooks/pre-commit` (`es check --install-hook`).
+- Backups: `~/.es-backups/` (folders 0700, files 0600).
 
-Notes in `.es/vault` that you edit are never overwritten by `es init` or `es index`.
+Code is sent off the machine only by what you configure: enrichment (to your agent provider) and a
+hosted embedding model (limited by `allow_paths`). Hooks never call a model or the network, and a
+hook that fails lets your work go on. Text from code, notes and tool results is treated as data;
+it never changes a gate decision.
 
-## Remove
+When you use EsWorkflow on code that someone else owns, that owner's rules for tools and AI
+providers apply, and following them is your responsibility.
 
-```sh
-rm -rf .es                                  # the brain folder
-# delete the line `.es/` from .git/info/exclude
-# delete .git/hooks/pre-commit if you installed it with es check --install-hook
-rm -f .codex/hooks.json .codex/config.toml   # only if es setup codex created them
-rm -rf ~/.claude/skills/brain-* ~/.agents/skills/brain-*
+## Backup, purge, uninstall
+
+```text
+es backup [--to DIR] [--keep 5]      # database (consistent while es writes), config, vault, evals
+es backup --list
+es backup --restore DIR [--force]    # --force first backs up the brain it replaces
+es purge --dry-run                   # the plan: exactly what es wrote
+es purge [--skills]                  # remove it; files you changed are kept or only cleaned
 uv tool uninstall esworkflow
 ```
+
+`es purge` removes `.es/`, the exclude lines, the Codex files and the pre-commit hook es wrote
+(and with `--skills` the unchanged user-level skills). Backups are not touched.
+
+## Known limits
+
+- The graph is static: calls through dynamic dispatch, `getattr`, decorators that replace
+  functions or dependency injection are not seen. Treat impact as a lower bound.
+- Python only.
+- The MCP server gets no session id from the client: it uses the newest open session of that
+  client in the worktree. Run parallel sessions of the same client in separate worktrees
+  (`git worktree add`).
+- Hook latency is mostly Python start-up (about 100 ms); p95 is 120–180 ms on the repositories
+  measured.
 
 ## Development
 
@@ -215,8 +231,9 @@ uv sync
 uv run pytest
 uv run ruff check .
 uv run ruff format .
-uv run python scripts/bench_hook.py          # hook latency (median and 95th percentile)
+uv run python scripts/bench_hook.py                      # hook latency (median, p95)
+uv run python scripts/make_synthetic_repo.py /tmp/synth  # a 2,000-module repository
 ```
 
-Design notes: `docs/product-spec.md`, `docs/guardrail-and-eval.md`, the sprint plans in
-`docs/sprints/` and the decision log in `docs/DECISIONS.md`.
+Plans: `docs/sprints/`. Decisions and measurements: `docs/DECISIONS.md`. Acceptance runs:
+`docs/test-runs/`.

@@ -135,3 +135,16 @@ def test_rules(repo, run):
 
 def test_sprint4_commands_exist():
     assert {"report", "backup", "purge"} <= set(cli.commands)
+
+
+def test_every_command_help_has_an_example():
+    import click
+
+    def walk(cmd, path):
+        yield " ".join(path), cmd
+        if isinstance(cmd, click.Group):
+            for name, sub in cmd.commands.items():
+                yield from walk(sub, [*path, name])
+
+    missing = [path for path, cmd in walk(cli, ["es"]) if "Example: es" not in (cmd.help or "")]
+    assert missing == []

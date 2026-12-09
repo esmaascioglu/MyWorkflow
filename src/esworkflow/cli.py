@@ -94,7 +94,10 @@ def print_index_report(report, title: str = "index") -> None:
 @click.group(name="es")
 @click.version_option(__version__, prog_name="es", message="%(version)s")
 def cli() -> None:
-    """EsWorkflow: a local brain for coding agents."""
+    """EsWorkflow: a local brain for coding agents.
+
+    Example: es init --scope apps/shop, then es cc
+    """
 
 
 # ---- init, status, index -----------------------------------------------------------------
@@ -104,7 +107,10 @@ def cli() -> None:
 @click.option("--scope", "scopes", multiple=True, help="Directory to index (repeatable).")
 @click.option("--force", is_flag=True, help="Re-parse every file (clears the parse cache).")
 def init(scopes: tuple[str, ...], force: bool) -> None:
-    """Create or refresh the brain of this repository."""
+    """Create or refresh the brain of this repository.
+
+    Example: es init --scope apps/shop --scope libs/common
+    """
     from esworkflow import gitutil, paths
     from esworkflow.brain import init_brain
 
@@ -247,7 +253,10 @@ def status(as_json: bool) -> None:
     help="With --rebuild: also clear the embedding and enrichment caches.",
 )
 def index(rebuild: bool, drop_caches: bool) -> None:
-    """Catch up with the working tree, then refresh notes and chunks."""
+    """Catch up with the working tree, then refresh notes and chunks.
+
+    Example: es index --rebuild
+    """
     from esworkflow.brain import refresh
 
     if drop_caches and not rebuild:
@@ -272,7 +281,10 @@ def index(rebuild: bool, drop_caches: bool) -> None:
 @click.option("--hops", default=2, show_default=True, type=click.IntRange(0, 10))
 @click.option("--json", "as_json", is_flag=True)
 def impact(target: str | None, hops: int, as_json: bool) -> None:
-    """Blast radius of a file, a node, or (no target) the uncommitted changes."""
+    """Blast radius of a file, a node, or (no target) the uncommitted changes.
+
+    Example: es impact shop/pricing/rules.py --hops 2
+    """
     from dataclasses import asdict
 
     from esworkflow.graph.impact import impact as compute
@@ -319,7 +331,10 @@ def impact(target: str | None, hops: int, as_json: bool) -> None:
 @cli.command()
 @click.argument("target")
 def why(target: str) -> None:
-    """What a node is: kind, place, flag, callers, callees, tests, note."""
+    """What a node is: kind, place, flag, callers, callees, tests, note.
+
+    Example: es why shop.pricing.rules.apply_pricing_rules
+    """
     from esworkflow.graph import query
     from esworkflow.overview import describe
 
@@ -362,7 +377,10 @@ def why(target: str) -> None:
 @click.argument("target", required=False)
 @click.option("--limit", default=20, show_default=True, type=click.IntRange(1, 10000))
 def history(target: str | None, limit: int) -> None:
-    """Versions of a node or file, or the last snapshots of the project."""
+    """Versions of a node or file, or the last snapshots of the project.
+
+    Example: es history shop/pricing/rules.py --limit 5
+    """
     from esworkflow.graph.query import UnknownTarget
     from esworkflow.overview import history as get_history
 
@@ -400,7 +418,10 @@ def history(target: str | None, limit: int) -> None:
 @click.argument("level", required=False, type=click.Choice(["red", "orange", "watch", "none"]))
 @click.option("--reason", help="Why the node is flagged (required to set a flag).")
 def flag(node: str | None, level: str | None, reason: str | None) -> None:
-    """List flags, or set (red, orange, watch) or remove (none) the flag of a node."""
+    """List flags, or set (red, orange, watch) or remove (none) the flag of a node.
+
+    Example: es flag shop.pricing.rules.apply_pricing_rules red --reason "prices customers pay"
+    """
     from esworkflow.graph.query import UnknownTarget
     from esworkflow.guard import flags
 
@@ -431,7 +452,10 @@ def flag(node: str | None, level: str | None, reason: str | None) -> None:
 
 @cli.group()
 def rule() -> None:
-    """Hard rules checked on every edit."""
+    """Hard rules checked on every edit.
+
+    Example: es rule list
+    """
 
 
 @rule.command("add")
@@ -505,6 +529,10 @@ def rule_add(
 
 @rule.command("list")
 def rule_list() -> None:
+    """Every rule with its kind, severity and spec; built-in rules are marked.
+
+    Example: es rule list
+    """
     from esworkflow.guard import rules
 
     ctx = open_brain()
@@ -520,6 +548,10 @@ def rule_list() -> None:
 @rule.command("remove")
 @click.argument("rule_id")
 def rule_remove(rule_id: str) -> None:
+    """Remove a rule you added (built-in rules stay).
+
+    Example: es rule remove r-004
+    """
     from esworkflow.guard import rules
 
     ctx = open_brain()
@@ -620,14 +652,20 @@ def check(
 
 @cli.group()
 def jobs() -> None:
-    """Background jobs (embeddings, enrichment)."""
+    """Background jobs (embeddings, enrichment).
+
+    Example: es jobs list
+    """
 
 
 @jobs.command("run")
 @click.option("--kind", "kinds", multiple=True, type=click.Choice(["embed", "enrich", "cards"]))
 @click.option("--max-seconds", type=float, default=None)
 def jobs_run(kinds: tuple[str, ...], max_seconds: float | None) -> None:
-    """Run queued jobs until the queue is empty (one worker per brain)."""
+    """Run queued jobs until the queue is empty (one worker per brain).
+
+    Example: es jobs run --kind embed --max-seconds 600
+    """
     from esworkflow import jobs as jobs_mod
 
     ctx = open_brain()
@@ -648,6 +686,10 @@ def jobs_run(kinds: tuple[str, ...], max_seconds: float | None) -> None:
 @jobs.command("list")
 @click.option("--limit", default=20, show_default=True, type=click.IntRange(1, 1000))
 def jobs_list(limit: int) -> None:
+    """The newest jobs, with state, attempts and the last error.
+
+    Example: es jobs list --limit 50
+    """
     from esworkflow import jobs as jobs_mod
 
     ctx = open_brain()
@@ -666,7 +708,10 @@ def jobs_list(limit: int) -> None:
 
 @jobs.command("stop")
 def jobs_stop() -> None:
-    """Ask the running worker to stop after its current job."""
+    """Ask the running worker to stop after its current job.
+
+    Example: es jobs stop
+    """
     from esworkflow import jobs as jobs_mod
 
     ctx = open_brain()
@@ -679,12 +724,18 @@ def jobs_stop() -> None:
 
 @cli.group()
 def embed() -> None:
-    """Embeddings for hybrid search (optional; needs an embedding server)."""
+    """Embeddings for hybrid search (optional; needs an embedding server).
+
+    Example: es embed use text-local --role text
+    """
 
 
 @embed.command("run")
 def embed_run() -> None:
-    """Embed every chunk that has no vector for the active model yet."""
+    """Embed every chunk that has no vector for the active model yet.
+
+    Example: es embed run
+    """
     from esworkflow.embed.pipeline import embed_pending
 
     ctx = open_brain()
@@ -719,7 +770,10 @@ def embed_run() -> None:
 @click.option("--wait", is_flag=True, help="Embed now instead of in the background.")
 def embed_use(model_key: str, role: str, wait: bool) -> None:
     """Switch a role to another model from [embed.models]; the old one serves until the new
-    one is ready."""
+    one is ready.
+
+    Example: es embed use code-local --role code --wait
+    """
     from esworkflow.embed import store
     from esworkflow.embed.client import EmbedError
     from esworkflow.embed.models import ModelError
@@ -743,12 +797,18 @@ def embed_use(model_key: str, role: str, wait: bool) -> None:
 
 @cli.group()
 def bench() -> None:
-    """Benchmarks on your own code."""
+    """Benchmarks on your own code.
+
+    Example: es bench embed --models code-local,text-local
+    """
 
 
 @bench.command("init")
 def bench_init() -> None:
-    """Write a template eval set to .es/evals/retrieval.jsonl."""
+    """Write a template eval set to .es/evals/retrieval.jsonl.
+
+    Example: es bench init
+    """
     from esworkflow.embed.bench import write_template
 
     ctx = open_brain()
@@ -776,7 +836,10 @@ def bench_init() -> None:
     help="code: search code chunks; text: search notes, claims, episodes, mistakes.",
 )
 def bench_embed(model_list: str, set_path: Path | None, ks: str, keep: bool, role: str) -> None:
-    """Recall@k, MRR, latency and throughput of each model in fts, vec and hybrid modes."""
+    """Recall@k, MRR, latency and throughput of each model in fts, vec and hybrid modes.
+
+    Example: es bench embed --models code-local,text-local --role code
+    """
     from esworkflow.embed import store
     from esworkflow.embed.bench import run_bench, table_lines
     from esworkflow.embed.models import ModelError
@@ -807,14 +870,20 @@ def bench_embed(model_list: str, set_path: Path | None, ks: str, keep: bool, rol
 
 @cli.group()
 def enrich() -> None:
-    """Inferred notes written by a language model (off unless you run or enable it)."""
+    """Inferred notes written by a language model (off unless you run or enable it).
+
+    Example: es enrich run --max-nodes 20
+    """
 
 
 @enrich.command("run")
 @click.option("--max-nodes", type=click.IntRange(1, 10000), default=None)
 @click.option("--node", "node_id", default=None, help="Enrich one node.")
 def enrich_run(max_nodes: int | None, node_id: str | None) -> None:
-    """Describe important nodes with the configured command (sends their code to it)."""
+    """Describe important nodes with the configured command (sends their code to it).
+
+    Example: es enrich run --node shop.pricing.rules.apply_pricing_rules
+    """
     from esworkflow.enrich.job import run_enrich
 
     ctx = open_brain()
@@ -833,6 +902,10 @@ def enrich_run(max_nodes: int | None, node_id: str | None) -> None:
 
 @enrich.command("status")
 def enrich_status_cmd() -> None:
+    """Enrichment settings and how many nodes have inferred notes.
+
+    Example: es enrich status
+    """
     from esworkflow.enrich.job import enrich_status
 
     ctx = open_brain()
@@ -1040,14 +1113,20 @@ def purge(yes: bool, with_skills: bool, dry_run: bool) -> None:
 
 @cli.group()
 def note() -> None:
-    """Notes: durable facts about the code."""
+    """Notes: durable facts about the code.
+
+    Example: es note add "floors come from config" --node shop.pricing.rules.apply_pricing_rules
+    """
 
 
 @note.command("add")
 @click.argument("text")
 @click.option("--node", "nodes", multiple=True, help="Node id (repeatable).")
 def note_add_cmd(text: str, nodes: tuple[str, ...]) -> None:
-    """A fact from the developer (kind stated)."""
+    """A fact from the developer (kind stated).
+
+    Example: es note add "floors come from config" --node shop.pricing.rules.apply_pricing_rules
+    """
     from esworkflow.memory import MemoryInputError
     from esworkflow.memory.notes import add_note
 
@@ -1061,7 +1140,10 @@ def note_add_cmd(text: str, nodes: tuple[str, ...]) -> None:
 
 @cli.group()
 def mistake() -> None:
-    """Mistakes found by people, CI or agents."""
+    """Mistakes found by people, CI or agents.
+
+    Example: es mistake list
+    """
 
 
 @mistake.command("add")
@@ -1093,7 +1175,10 @@ def mistake() -> None:
     help="The agent that made the mistake, when known.",
 )
 def mistake_add(kind, what, fix, nodes, severity, detected_by, provider) -> None:
-    """Log a mistake that a person or CI found (an escaped mistake)."""
+    """Log a mistake that a person or CI found (an escaped mistake).
+
+    Example: es mistake add --kind missed_caller --what "missed a caller" --detected-by reviewer
+    """
     from esworkflow.memory import MemoryInputError
     from esworkflow.memory.mistakes import log_mistake
 
@@ -1119,6 +1204,10 @@ def mistake_add(kind, what, fix, nodes, severity, detected_by, provider) -> None
 @mistake.command("list")
 @click.option("--limit", default=20, show_default=True, type=click.IntRange(1, 1000))
 def mistake_list(limit: int) -> None:
+    """The newest mistakes, with kind, severity, who found them and their lesson.
+
+    Example: es mistake list --limit 50
+    """
     from esworkflow.memory.mistakes import list_mistakes
 
     ctx = open_brain()
@@ -1135,11 +1224,18 @@ def mistake_list(limit: int) -> None:
 
 @cli.group()
 def lesson() -> None:
-    """Lessons: repeated mistakes; accept one to turn it into a review rule."""
+    """Lessons: repeated mistakes; accept one to turn it into a review rule.
+
+    Example: es lesson list
+    """
 
 
 @lesson.command("list")
 def lesson_list() -> None:
+    """Lessons with their status, kind, count and the rule they became.
+
+    Example: es lesson list
+    """
     from esworkflow.memory.lessons import list_lessons
 
     ctx = open_brain()
@@ -1183,6 +1279,10 @@ def lesson_accept(lesson_id: str, as_kind: str, command: str | None, cwd: str) -
 @lesson.command("reject")
 @click.argument("lesson_id")
 def lesson_reject(lesson_id: str) -> None:
+    """Reject a proposed lesson; it is not proposed again.
+
+    Example: es lesson reject L-03
+    """
     from esworkflow.memory import MemoryInputError
     from esworkflow.memory.lessons import reject
 
@@ -1196,13 +1296,19 @@ def lesson_reject(lesson_id: str) -> None:
 
 @cli.group()
 def mem() -> None:
-    """Search the shared memory."""
+    """Search the shared memory.
+
+    Example: es mem search "segment floor"
+    """
 
 
 @mem.command("sync")
 @click.option("--force", is_flag=True, help="Parse every note, not only the changed ones.")
 def mem_sync(force: bool) -> None:
-    """Read the notes people wrote in the vault into the brain."""
+    """Read the notes people wrote in the vault into the brain.
+
+    Example: es mem sync --force
+    """
     from esworkflow.vault.sync import sync_vault
 
     ctx = open_brain()
@@ -1225,7 +1331,10 @@ def mem_sync(force: bool) -> None:
 
 @mem.command("stale")
 def mem_stale() -> None:
-    """Notes whose code changed since they were written or verified."""
+    """Notes whose code changed since they were written or verified.
+
+    Example: es mem stale
+    """
     from esworkflow.vault.stale import detect_stale, possibly_outdated, stale_notes
 
     ctx = open_brain()
@@ -1252,7 +1361,10 @@ def mem_stale() -> None:
 @mem.command("verify")
 @click.argument("note_path")
 def mem_verify(note_path: str) -> None:
-    """Store the current hashes of a note's anchors in the note (you checked it is right)."""
+    """Store the current hashes of a note's anchors in the note (you checked it is right).
+
+    Example: es mem verify 20-Data/floor.md
+    """
     from esworkflow.vault.files import vault_dir
     from esworkflow.vault.frontmatter import FrontmatterError
     from esworkflow.vault.stale import verify_note
@@ -1280,7 +1392,10 @@ def mem_verify(note_path: str) -> None:
 @click.argument("text")
 @click.option("--limit", default=10, show_default=True, type=click.IntRange(1, 100))
 def mem_search(text: str, limit: int) -> None:
-    """Keyword search over notes, episodes, mistakes and vault notes."""
+    """Search notes, claims, episodes and mistakes (hybrid; keyword only without embeddings).
+
+    Example: es mem search "segment floor" --limit 5
+    """
     from esworkflow.search.hybrid import locate
 
     ctx = open_brain()
@@ -1296,12 +1411,18 @@ def mem_search(text: str, limit: int) -> None:
 
 @cli.group()
 def setup() -> None:
-    """Attach the brain to an agent client."""
+    """Attach the brain to an agent client.
+
+    Example: es setup claude
+    """
 
 
 @setup.command("claude")
 def setup_claude_cmd() -> None:
-    """Write .es/adapters/claude/settings.json and the standing instructions."""
+    """Write .es/adapters/claude/settings.json and the standing instructions.
+
+    Example: es setup claude
+    """
     from esworkflow.adapters.claude_setup import SetupError, setup_claude
 
     ctx = open_brain()
@@ -1323,7 +1444,12 @@ def setup_claude_cmd() -> None:
 )
 @click.argument("args", nargs=-1, type=click.UNPROCESSED)
 def cc(args: tuple[str, ...]) -> None:
-    """Start Claude Code with the pre-edit and post-edit gates attached."""
+    """Start Claude Code with the pre-edit and post-edit gates attached.
+
+    Arguments after `cc` are passed to claude.
+
+    Example: es cc --continue
+    """
     import os
 
     from esworkflow.adapters.claude_setup import SetupError, cc_argv, is_set_up, setup_claude
@@ -1343,7 +1469,10 @@ def cc(args: tuple[str, ...]) -> None:
 
 @setup.command("codex")
 def setup_codex_cmd() -> None:
-    """Write .codex/hooks.json and .codex/config.toml (untracked only) and the Codex skills."""
+    """Write .codex/hooks.json and .codex/config.toml (untracked only) and the Codex skills.
+
+    Example: es setup codex
+    """
     from esworkflow.adapters.claude_setup import SetupError
     from esworkflow.adapters.codex_setup import TRUST_NOTE, setup_codex
 
@@ -1371,7 +1500,12 @@ def setup_codex_cmd() -> None:
 )
 @click.argument("args", nargs=-1, type=click.UNPROCESSED)
 def cx(args: tuple[str, ...]) -> None:
-    """Start Codex with the brain hooks and MCP server attached."""
+    """Start Codex with the brain hooks and MCP server attached.
+
+    Arguments after `cx` are passed to codex.
+
+    Example: es cx resume --last
+    """
     import os
 
     from esworkflow.adapters.claude_setup import SetupError
@@ -1396,7 +1530,10 @@ def cx(args: tuple[str, ...]) -> None:
 @click.option("--minutes", type=click.IntRange(1, 24 * 60), help="Default: guard.approval_minutes")
 @click.option("--list", "show_list", is_flag=True, help="List recent approvals.")
 def approve(target: str | None, minutes: int | None, show_list: bool) -> None:
-    """Allow one edit of a red-flagged node or file (for clients that cannot ask)."""
+    """Allow one edit of a red-flagged node or file (for clients that cannot ask).
+
+    Example: es approve shop.pricing.rules.apply_pricing_rules --minutes 30
+    """
     from esworkflow.graph.query import UnknownTarget
     from esworkflow.guard import approvals
 
