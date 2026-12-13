@@ -134,6 +134,6 @@ def test_cli(brain, monkeypatch, tmp_path):
     second = runner.invoke(cli, ["backup", "--to", str(tmp_path / "b")], catch_exceptions=False)
     assert "owner-only" not in second.output  # the notice is shown once
     listed = runner.invoke(cli, ["backup", "--to", str(tmp_path / "b"), "--list"])
-    assert listed.exit_code == 0 and "schema 5" in listed.output
+    assert listed.exit_code == 0 and "schema 6" in listed.output
     refused = runner.invoke(cli, ["backup", "--restore", str(tmp_path / "b")])
     assert refused.exit_code != 0 and "not an es backup" in refused.output

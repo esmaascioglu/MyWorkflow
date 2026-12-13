@@ -1,0 +1,139 @@
+{
+ "cards": {
+  "shop.models.Item": "[node] shop.models.Item (class, 8 lines)\nflag: orange (shared model)\ndoes: An item for sale.\ncallers: 1",
+  "shop.pricing": "[node] shop.pricing (module, 1 lines)\ndoes: Pricing of offers.\ncallers: 0",
+  "shop.pricing.rules.apply_pricing_rules": "[node] shop.pricing.rules.apply_pricing_rules (function, 11 lines)\nflag: red (pricing contract)\ndoes: Apply the segment floor, the region adjustment and rounding to a price.\ncallers: 2\nmistakes (last 3):\n  - m-0001 2026-12-13 broke_invariant, user: floor ignored for one segment; lesson L-01\ntests: tests.pricing.test_rules.test_floor"
+ },
+ "impact": [
+  [
+   "shop.pricing.rules.apply_pricing_rules",
+   0,
+   "changed",
+   null,
+   "red",
+   "apps/shop/shop/pricing/rules.py"
+  ],
+  [
+   "shop.pricing.rules.apply_pricing_rules._round",
+   1,
+   "callee",
+   "calls",
+   "red",
+   "apps/shop/shop/pricing/rules.py"
+  ],
+  [
+   "shop.api.routes.get_offer",
+   1,
+   "caller",
+   "calls",
+   null,
+   "apps/shop/shop/api/routes.py"
+  ],
+  [
+   "shop.pricing.rules._segment_floor",
+   1,
+   "callee",
+   "calls",
+   null,
+   "apps/shop/shop/pricing/rules.py"
+  ],
+  [
+   "shop.pricing.rules.region_adj",
+   1,
+   "callee",
+   "calls",
+   null,
+   "apps/shop/shop/pricing/rules.py"
+  ],
+  [
+   "shop.utils.clamp",
+   1,
+   "callee",
+   "calls",
+   null,
+   "apps/shop/shop/utils.py"
+  ],
+  [
+   "tests.pricing.test_rules.test_floor",
+   1,
+   "caller",
+   "calls",
+   null,
+   "apps/shop/tests/pricing/test_rules.py"
+  ],
+  [
+   "tests.api.test_routes.test_get_offer",
+   2,
+   "caller",
+   "calls",
+   null,
+   "apps/shop/tests/api/test_routes.py"
+  ]
+ ],
+ "status": {
+  "brain": "/private/var/folders/6m/v1t3jvc13ybgqvnygs79148c0000gp/T/tmpqzagx87g/repo/.es",
+  "branch": "main",
+  "card_cache_hit_rate_7d": null,
+  "card_tokens_7d": 0,
+  "cards_sent_7d": 0,
+  "chunks": {
+   "code": 37,
+   "mistake": 1,
+   "note": 31
+  },
+  "edges": 79,
+  "edges_by_type": {
+   "calls": 34,
+   "contains": 24,
+   "imports": 14,
+   "inherits": 1,
+   "references": 6
+  },
+  "embed_roles": {},
+  "enrich_enabled": false,
+  "enriched_notes": 0,
+  "enriched_share": 0.0,
+  "external_nodes": 17,
+  "files": 13,
+  "flags": 2,
+  "handoffs": 0,
+  "hook_errors_7d": 0,
+  "jobs": {},
+  "lessons": {
+   "open": 1
+  },
+  "mistakes": 1,
+  "nodes": 58,
+  "nodes_by_kind": {
+   "class": 4,
+   "external function": 12,
+   "external module": 5,
+   "function": 14,
+   "method": 6,
+   "module": 13,
+   "unresolved": 4
+  },
+  "notes": 31,
+  "notes_by_status": {},
+  "notes_edited": 0,
+  "notes_memory": 0,
+  "notes_skeleton": 31,
+  "reviews": 0,
+  "reviews_submitted": 0,
+  "root": "/private/var/folders/6m/v1t3jvc13ybgqvnygs79148c0000gp/T/tmpqzagx87g/repo",
+  "rules": 2,
+  "scope": [
+   "apps/shop"
+  ],
+  "sessions_7d": {},
+  "snapshots": 1,
+  "source_roots": [
+   "apps/shop"
+  ],
+  "syntax_errors": 0,
+  "unresolved_calls": 4,
+  "unresolved_edges": 4,
+  "vectors_available": null,
+  "vectors_reason": null
+ }
+}

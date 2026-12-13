@@ -15,12 +15,15 @@ from pathlib import Path
 
 from esworkflow import db, gitutil, globs
 from esworkflow.graph.lang import (
+    assign_module_ids,
     enabled_language_for,
     extension_of,
+    family_of,
     family_resolver,
     group_by_family,
     language_for,
 )
+from esworkflow.graph.lang.python.resolve import Resolution
 from esworkflow.graph.model import UNRESOLVED_PREFIX, Edge, Node, ParsedFile
 from esworkflow.graph.scope import in_scope  # noqa: F401 - re-exported
 from esworkflow.timeutil import utc_now
@@ -94,32 +97,106 @@ def _enabled(ctx):
     return enabled(ctx)
 
 
-def module_id(ctx, rel_path: str) -> str:
+def _base_module_id(ctx, rel_path: str) -> str:
     language = language_for(rel_path)
     if language is None:  # not a source file: the Python rule, as before the registry
         language = language_for("x.py")
     return language.module_id(rel_path, ctx.config.source_roots, ctx.config.scope)
 
 
-def parse_text(ctx, source: bytes | str, rel_path: str) -> ParsedFile:
+def _is_python(rel_path: str) -> bool:
+    language = language_for(rel_path)
+    return language is None or language.name == "python"
+
+
+def module_ids(ctx, extra=(), gone=()) -> dict[str, str]:
+    """Final module ids of every file of the branch (stored files plus `extra`, minus `gone`),
+    after the collision rule of `lang.assign_module_ids`."""
+    rows = ctx.conn.execute("SELECT path FROM files WHERE branch = ?", (ctx.branch,)).fetchall()
+    paths = ({r["path"] for r in rows} | set(extra)) - set(gone)
+    base = {p: _base_module_id(ctx, p) for p in paths if language_for(p) is not None}
+    return assign_module_ids(base)
+
+
+def module_id(ctx, rel_path: str, ids: dict[str, str] | None = None) -> str:
+    """The module id of a file. Python ids depend on the path alone; other languages also on
+    the files they could collide with (`ids` from `module_ids`, computed when not given)."""
+    if _is_python(rel_path):
+        return _base_module_id(ctx, rel_path)
+    if ids is None or rel_path not in ids:
+        ids = module_ids(ctx, [rel_path])
+    return ids[rel_path]
+
+
+def parse_text(ctx, source: bytes | str, rel_path: str, ids=None) -> ParsedFile:
     """Parse a file's bytes or text with its language's adapter."""
     language = enabled_language_for(ctx, rel_path) or language_for(rel_path)
-    mod = module_id(ctx, rel_path)
+    mod = module_id(ctx, rel_path, ids)
     if language is None:
         return ParsedFile(rel_path, mod, [], [], f"no language for {rel_path}")
     return language.parse(source, rel_path, mod)
 
 
-def resolve_full(parsed: list[ParsedFile], known, *, lookup_module=None):
-    """Resolve each language family with its own resolver and merge the results."""
-    from esworkflow.graph.lang.python.resolve import Resolution
+@dataclass
+class FamilyResolution(Resolution):
+    external_language: dict[str, str] = field(default_factory=dict)  # external id -> family
 
-    out = Resolution(edges=[])
+
+def _known_for(known, family: str):
+    """The known ids of one language family. `known` maps id -> (kind, language), or id ->
+    kind / a set (callers that hold one family only)."""
+    if isinstance(known, dict) and known and isinstance(next(iter(known.values())), tuple):
+        return {i: kind for i, (kind, language) in known.items() if family_of(language) == family}
+    return known
+
+
+def _drop_foreign_externals(part, known, family: str) -> None:
+    """An external id of one family that is an internal node of another family (a Python
+    `import src.money` while `src/money.ts` is indexed) would make the edge point into the other
+    language, because both share the id. Such targets become `unresolved:` instead."""
+    if not (isinstance(known, dict) and known and isinstance(next(iter(known.values())), tuple)):
+        return
+    foreign = {
+        node_id
+        for node_id in part.external
+        if node_id in known and family_of(known[node_id][1]) != family
+    }
+    if not foreign:
+        return
+    from esworkflow.graph.lang.python.resolve import unresolved_id
+
+    edges, counts = [], {}
+    for edge in part.edges:
+        target = edge.target
+        if target in foreign:
+            target = unresolved_id(target)
+            part.unresolved.add(target)
+        key = (edge.source, target, edge.type)
+        counts[key] = counts.get(key, -1) + 1
+        edges.append(Edge(edge.source, target, edge.type, counts[key], edge.path, edge.line))
+    part.edges[:] = edges
+    for node_id in foreign:
+        del part.external[node_id]
+
+
+def resolve_full(parsed: list[ParsedFile], known, *, lookup_module=None) -> FamilyResolution:
+    """Resolve each language family with its own resolver and merge the results. A resolver
+    sees only the ids and the files of its own family, so no edge joins two families."""
+    out = FamilyResolution(edges=[])
     for family, files in group_by_family(parsed).items():
-        part = family_resolver(family)(files, known, lookup_module=lookup_module)
+        lookup = None
+        if lookup_module is not None:
+
+            def lookup(mod_id, _family=family):
+                pf = lookup_module(mod_id)
+                return pf if pf is not None and family_of(pf.language) == _family else None
+
+        part = family_resolver(family)(files, _known_for(known, family), lookup_module=lookup)
+        _drop_foreign_externals(part, known, family)
         out.edges.extend(part.edges)
         out.external.update(part.external)
         out.unresolved.update(part.unresolved)
+        out.external_language.update({node_id: family for node_id in part.external})
     return out
 
 
@@ -133,13 +210,24 @@ def _stored_hashes(ctx) -> dict[str, str]:
     return {r["path"]: r["content_hash"] for r in rows}
 
 
-def current_kinds(ctx) -> dict[str, str]:
+def current_kinds(ctx) -> dict[str, tuple[str, str]]:
+    """node id -> (kind, language) of every current node of the branch."""
     rows = ctx.conn.execute(
-        "SELECT nv.node_id, n.kind FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
-        "WHERE nv.branch = ? AND nv.valid_to IS NULL",
+        "SELECT nv.node_id, n.kind, n.language FROM node_versions nv "
+        "JOIN nodes n ON n.id = nv.node_id WHERE nv.branch = ? AND nv.valid_to IS NULL",
         (ctx.branch,),
     ).fetchall()
-    return {r["node_id"]: r["kind"] for r in rows}
+    return {r["node_id"]: (r["kind"], r["language"]) for r in rows}
+
+
+def _current_module_ids(ctx) -> dict[str, str]:
+    """path -> id of the file's current module node."""
+    rows = ctx.conn.execute(
+        "SELECT nv.node_id, nv.path FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
+        "WHERE nv.branch = ? AND nv.valid_to IS NULL AND n.kind = 'module'",
+        (ctx.branch,),
+    ).fetchall()
+    return {r["path"]: r["node_id"] for r in rows}
 
 
 def _current_versions(ctx, rel_path: str) -> dict[str, dict]:
@@ -164,6 +252,7 @@ class _Run:
         self.snapshot_id: int | None = None
         self._parsed_cache: dict[str, ParsedFile | None] = {}
         self._module_paths: dict[str, str] | None = None
+        self.ids: dict[str, str] | None = None  # module ids, when non-Python files take part
 
     def snapshot(self) -> int:
         if self.snapshot_id is None:
@@ -192,7 +281,7 @@ class _Run:
         if rel_path not in self._parsed_cache:
             try:
                 data = (self.ctx.root / rel_path).read_bytes()
-                pf = parse_text(self.ctx, data, rel_path)
+                pf = parse_text(self.ctx, data, rel_path, self.ids)
             except OSError:
                 pf = None
             self._parsed_cache[rel_path] = pf
@@ -213,11 +302,27 @@ class _Run:
         pf = self.parse_disk(path)
         return pf if pf is not None and pf.error is None else None
 
+    def _plan_ids(self, stored: dict[str, str], candidates: list[str], deleted: list[str]):
+        """Module ids for this run, and the stored files whose id changes (a file of another
+        language now claims it, or gave it up): they are parsed again under the new id."""
+        involved = [*stored, *candidates]
+        if all(_is_python(p) for p in involved):
+            return set()  # Python ids depend on the path alone
+        self.ids = module_ids(self.ctx, candidates, deleted)
+        current = _current_module_ids(self.ctx)
+        return {
+            p
+            for p, mid in self.ids.items()
+            if not _is_python(p) and p in current and current[p] != mid
+        }
+
     def run(self, candidates: list[str], deleted: list[str]) -> IndexReport:
         start = time.perf_counter()
         ctx, report = self.ctx, self.report
         stored = _stored_hashes(ctx)
         report.files_seen = len(candidates)
+        renamed = self._plan_ids(stored, candidates, deleted)
+        candidates = list(dict.fromkeys([*candidates, *sorted(renamed)]))
 
         to_parse: list[tuple[str, str]] = []
         for rel_path in candidates:
@@ -227,11 +332,11 @@ class _Run:
                 deleted.append(rel_path)
                 continue
             digest = file_hash(data)
-            if stored.get(rel_path) == digest:
+            if stored.get(rel_path) == digest and rel_path not in renamed:
                 report.cache_hits += 1
                 continue
             to_parse.append((rel_path, digest))
-            self._parsed_cache[rel_path] = parse_text(ctx, data, rel_path)
+            self._parsed_cache[rel_path] = parse_text(ctx, data, rel_path, self.ids)
         deleted = sorted({p for p in deleted if p in stored})
 
         if to_parse or deleted:
@@ -261,11 +366,11 @@ class _Run:
             pf = self._parsed_cache[rel_path]
             report.files_parsed += 1
             conn.execute(
-                "INSERT INTO files(path, branch, content_hash, error, indexed_at) "
-                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(path, branch) DO UPDATE SET "
+                "INSERT INTO files(path, branch, content_hash, error, indexed_at, language) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(path, branch) DO UPDATE SET "
                 "content_hash = excluded.content_hash, error = excluded.error, "
-                "indexed_at = excluded.indexed_at",
-                (rel_path, ctx.branch, digest, pf.error, now),
+                "indexed_at = excluded.indexed_at, language = excluded.language",
+                (rel_path, ctx.branch, digest, pf.error, now, pf.language),
             )
             if pf.error:
                 report.syntax_errors += 1
@@ -283,13 +388,13 @@ class _Run:
                     kinds.pop(node_id, None)
         for pf in parsed:
             for node in pf.nodes:
-                kinds[node.id] = node.kind
+                kinds[node.id] = (node.kind, pf.language)
 
         # Node versions.
         changed_ids: set[str] = set()
         added_ids: set[str] = set()
         for pf in parsed:
-            self._update_versions(pf, changed_ids, added_ids)
+            self._update_versions(pf, changed_ids, added_ids, pf.language)
         for rel_path in deleted:
             for node_id, row in _current_versions(ctx, rel_path).items():
                 self._close_version(row["rowid"])
@@ -311,13 +416,15 @@ class _Run:
         resolution = resolve_full(to_resolve, kinds, lookup_module=self.lookup_module)
         for node_id, kind in resolution.external.items():
             conn.execute(
-                "INSERT INTO nodes(id, kind, external) VALUES (?, ?, 1) ON CONFLICT(id) DO "
-                "UPDATE SET kind = excluded.kind WHERE nodes.external = 1",
-                (node_id, kind),
+                "INSERT INTO nodes(id, kind, external, language) VALUES (?, ?, 1, ?) "
+                "ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, "
+                "language = excluded.language WHERE nodes.external = 1",
+                (node_id, kind, resolution.external_language.get(node_id, "python")),
             )
         for node_id in resolution.unresolved:
             conn.execute(
-                "INSERT OR IGNORE INTO nodes(id, kind, external) VALUES (?, 'unresolved', 0)",
+                "INSERT OR IGNORE INTO nodes(id, kind, external, language) "
+                "VALUES (?, 'unresolved', 0, '')",
                 (node_id,),
             )
         self._update_edges({pf.path for pf in to_resolve} | set(deleted), resolution.edges)
@@ -331,12 +438,13 @@ class _Run:
             "UPDATE node_versions SET valid_to = ? WHERE rowid = ?", (self.snapshot(), rowid)
         )
 
-    def _insert_version(self, node: Node) -> None:
+    def _insert_version(self, node: Node, language: str = "python") -> None:
         conn, branch = self.conn, self.ctx.branch
         conn.execute(
-            "INSERT INTO nodes(id, kind, external) VALUES (?, ?, 0) ON CONFLICT(id) DO UPDATE "
-            "SET kind = excluded.kind, external = 0",
-            (node.id, node.kind),
+            "INSERT INTO nodes(id, kind, external, language, source_kind) VALUES (?, ?, 0, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, external = 0, "
+            "language = excluded.language, source_kind = excluded.source_kind",
+            (node.id, node.kind, language, node.source_kind),
         )
         # The same id defined in another file (two files with one module id): last one wins.
         for row in conn.execute(
@@ -362,13 +470,15 @@ class _Run:
             ),
         )
 
-    def _update_versions(self, pf: ParsedFile, changed: set[str], added: set[str]) -> None:
+    def _update_versions(
+        self, pf: ParsedFile, changed: set[str], added: set[str], language: str = "python"
+    ) -> None:
         current = _current_versions(self.ctx, pf.path)
         report = self.report
         for node in pf.nodes:
             old = current.pop(node.id, None)
             if old is None:
-                self._insert_version(node)
+                self._insert_version(node, language)
                 report.added.append(node.id)
                 changed.add(node.id)
                 added.add(node.id)
@@ -381,7 +491,7 @@ class _Run:
                     )
             else:
                 self._close_version(old["rowid"])
-                self._insert_version(node)
+                self._insert_version(node, language)
                 report.modified.append(node.id)
                 changed.add(node.id)
         for node_id, row in current.items():
@@ -514,8 +624,9 @@ def seed_branch(ctx) -> str | None:
             (ctx.branch, gitutil.head_sha(ctx.root), f"seeded from {source}", utc_now()),
         ).lastrowid
         conn.execute(
-            "INSERT INTO files(path, branch, content_hash, error, indexed_at) "
-            "SELECT path, ?, content_hash, error, indexed_at FROM files WHERE branch = ?",
+            "INSERT INTO files(path, branch, content_hash, error, indexed_at, language) "
+            "SELECT path, ?, content_hash, error, indexed_at, language FROM files "
+            "WHERE branch = ?",
             (ctx.branch, source),
         )
         conn.execute(

@@ -1,0 +1,66 @@
+schema = 1
+
+[project]
+scope = [
+    "apps/shop",
+]
+source_roots = [
+    "apps/shop",
+]
+exclude = [
+    "**/.venv/**",
+    "**/venv/**",
+    "**/node_modules/**",
+    "**/build/**",
+    "**/dist/**",
+    "**/__pycache__/**",
+    "**/.es/**",
+]
+
+[cards]
+min_tokens = 150
+max_tokens = 500
+hook_budget_tokens = 1500
+
+[guard]
+approval_minutes = 10
+
+# ---- optional (sprint 3): embeddings, hybrid search, stale notes, enrichment ----
+# [embed]
+# code = ""                              # model for code; empty: no embeddings for code
+# text = ""                              # model for notes, claims, episodes, mistakes
+# active = ""                            # one model for both roles (used when code/text unset)
+# batch_size = 32
+# timeout_seconds = 60
+#
+# [embed.models.local]
+# base_url = "http://127.0.0.1:8080/v1"  # any server that offers /v1/embeddings
+# model = "<embedding model id on that server>"
+# kind = "local"
+# start_command = ["llama-server", "-m", "<model>.gguf", "--embeddings", "--port", "8080"]
+#                                        # optional: es starts a local server that is down
+#                                        # (MCP server start, es jobs run, es embed, es bench)
+#
+# [embed.models.hosted-example]
+# base_url = "https://api.example-provider.com/v1"
+# model = "example-embedding-model"
+# api_key_env = "EMBED_API_KEY"          # name of the environment variable, never the key
+# kind = "hosted"
+# allow_paths = ["docs/", "vault/"]      # only chunks from these paths may be sent;
+#                                        # add "memory" to send notes, mistakes, episodes
+# price_per_1m_tokens = 0.0
+#
+# [search]
+# rrf_k = 60
+# graph_boost = 0.15
+#
+# [stale]
+# similarity_threshold = 0.0             # 0 disables the vector signal
+#
+# [enrich]
+# enabled = false                        # sends code to your agent provider when on
+# command = ["claude", "-p", "--output-format", "json", "--tools", "",
+#            "--no-session-persistence", "--strict-mcp-config", "--disable-slash-commands"]
+# max_nodes = 200
+# prompt_version = "v1"
+# timeout_seconds = 120

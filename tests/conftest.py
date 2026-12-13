@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -88,3 +88,28 @@ def use_fake_model(brain, server, key: str = "fake", active: bool = True, **extr
     if active:
         config_mod.set_value(path, "embed", "active", key)
     brain.ctx.config = config_mod.load_file(path)
+
+
+POLYGLOT_SCOPES = ["apps/shop", "apps/shop-web", "apps/polyglot"]
+
+
+@pytest.fixture
+def polyglot_brain(sample_repo: Path):
+    """Python and TypeScript/JavaScript in one brain: `apps/shop`, `apps/shop-web` and
+    `apps/polyglot`, with every registered language of the three enabled."""
+    from esworkflow import config as config_mod
+    from esworkflow.brain import init_brain, open_ctx
+    from esworkflow.graph import lang
+    from esworkflow.graph.index import full_index
+
+    init_brain(sample_repo, scopes=POLYGLOT_SCOPES).ctx.close()
+    path = sample_repo / ".es" / "config.toml"
+    cfg = config_mod.load_file(path)
+    names = tuple(n for n in ("python", "typescript", "javascript") if n in lang.REGISTRY)
+    config_mod.save_file(path, replace(cfg, languages=names))
+    ctx = open_ctx(sample_repo)
+    full_index(ctx)
+    try:
+        yield Brain(repo=sample_repo, db=ctx.conn, config=ctx.config, ctx=ctx)
+    finally:
+        ctx.conn.close()

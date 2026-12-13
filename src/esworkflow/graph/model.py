@@ -25,6 +25,7 @@ class Node:
     doc: str | None
     content_hash: str
     parent: str | None = None  # the node that `contains` this one
+    source_kind: str | None = None  # language construct: 'interface', 'arrow', ... (None: plain)
 
 
 @dataclass(frozen=True)
