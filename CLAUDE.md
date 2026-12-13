@@ -3,7 +3,7 @@
 A local "brain" for coding agents: a code graph, a vault of notes and edit gates for Claude Code
 (and later Codex), stored in one SQLite file under `<main worktree>/.es/`.
 
-Build plan and step-by-step tasks: `docs/sprints/` (sprint-1.md ... sprint-4.md). Product spec:
+Build plan and step-by-step tasks: `docs/sprints/` (sprint-1.md ... sprint-5.md). Product spec:
 `docs/product-spec.md`. Design choices not covered by the sprints go in `docs/DECISIONS.md`.
 
 ## Commands
@@ -31,12 +31,15 @@ These rules come from the product spec.
   one CPU or a GPU. Use `pathlib` for paths. The only external program the core may call is `git`.
   The one exception: the embedding server `start_command` the developer sets in `.es/config.toml`
   (see DECISIONS.md).
-- Python 3.11 or newer. The target repositories it indexes contain Python code.
+- Python 3.11 or newer. It indexes Python and, with the optional `typescript` extra, TypeScript
+  and JavaScript. Further languages are added as language adapters (`docs/adding-a-language.md`).
 
 **Safety**
 
-- Never import or execute code from the repository that is being indexed. Parse files as text with
-  the standard library `ast` module only.
+- Never import or execute code from the repository that is being indexed. Parse source files as
+  text only: Python with the standard library `ast` module, other languages with tree-sitter from
+  an optional extra. Configuration files such as `tsconfig.json` are read as data. Never run a
+  compiler, type checker, package manager or language server of the indexed repository.
 - Never change a file that git tracks in the target repository.
 - Write only inside the brain folder `<main worktree>/.es/`. The only writes outside it are:
   lines added to `<git common dir>/info/exclude`, the optional `<git common dir>/hooks/pre-commit`
@@ -61,7 +64,9 @@ These rules come from the product spec.
 - The hook entry point must answer in under 200 ms at the 95th percentile. Its import chain must
   stay small: standard library plus `esworkflow` modules that themselves import only the standard
   library. `click`, `yaml` and later `mcp`, `httpx` and `sqlite_vec` must never be imported on the
-  hook path.
+  hook path. `tree_sitter` and the grammar modules may be imported on the hook path only when the
+  edited file belongs to a non-Python language, and only from inside `esworkflow.graph.lang`. A
+  Python edit never imports them.
 
 
 ## Test project rules (acceptance runs)
@@ -91,4 +96,8 @@ These rules come from the product spec.
    `.es/logs/acceptance-sprint-N.md` inside the test project, which git ignores.
 10. A problem found on the test project is fixed in two places: the code, and a new case in the
     fixture that reproduces it, so the unit tests keep it fixed.
+11. Sprint 5 adds a second test project for TypeScript. Its path comes from
+    `ES_TEST_PROJECT_TS`. It is a clone of a public project at a pinned commit (sprint 5,
+    section 8). Rules 1 to 10 apply to it, except rule 6: it has no virtual environment, and its
+    dependencies are never installed, so `node_modules` does not exist there.
 

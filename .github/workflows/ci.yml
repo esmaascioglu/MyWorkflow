@@ -9,15 +9,36 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macos-latest is arm64; macos-15-intel is the Intel (x86_64) runner.
+        os: [ubuntu-latest, macos-latest, macos-15-intel]
         python: ["3.11", "3.13"]
+        extra: [none, typescript]
     runs-on: ${{ matrix.os }}
+    env:
+      # Wheels only: a package without a wheel for the runner fails the install.
+      UV_NO_BUILD_PACKAGE: "tree-sitter tree-sitter-typescript tree-sitter-javascript"
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: ${{ matrix.python }}
       - run: git config --global user.name ci && git config --global user.email ci@example.invalid
-      - run: uv sync
-      - run: uv run ruff check .
-      - run: uv run pytest
+      - name: Install
+        run: |
+          if [ "${{ matrix.extra }}" = "typescript" ]; then
+            uv sync --extra typescript
+          else
+            uv sync
+          fi
+      - name: The default install has no tree-sitter
+        if: matrix.extra == 'none'
+        run: >-
+          uv run --no-sync python -c "import importlib.util, sys;
+          found = [m for m in ('tree_sitter', 'tree_sitter_typescript', 'tree_sitter_javascript')
+          if importlib.util.find_spec(m)]; print('installed:', found); sys.exit(1 if found else 0)"
+      - name: Importing the graph loads no tree-sitter
+        run: >-
+          uv run --no-sync python -c "import sys, esworkflow.graph;
+          sys.exit(1 if 'tree_sitter' in sys.modules else 0)"
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync pytest

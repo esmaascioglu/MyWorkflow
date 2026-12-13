@@ -13,6 +13,13 @@ dependencies = [
     "tomli-w>=1.0",
 ]
 
+[project.optional-dependencies]
+typescript = [
+    "tree-sitter==0.27.0",
+    "tree-sitter-typescript==0.23.2",
+    "tree-sitter-javascript==0.25.0",
+]
+
 [project.scripts]
 es = "esworkflow.cli:main"
 es-hook = "esworkflow.hooks.main:main"
