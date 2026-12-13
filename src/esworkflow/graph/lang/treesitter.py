@@ -47,9 +47,7 @@ def available(grammar: str) -> bool:
     if grammar not in _available:
         module = GRAMMARS.get(grammar, ("",))[0]
         try:
-            ok = bool(module) and all(
-                find_spec(m) is not None for m in ("tree_sitter", module)
-            )
+            ok = bool(module) and all(find_spec(m) is not None for m in ("tree_sitter", module))
         except (ImportError, ValueError):
             ok = False
         _available[grammar] = ok
