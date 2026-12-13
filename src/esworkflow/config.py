@@ -100,8 +100,7 @@ class Config:
         project["scope"] = list(self.scope)
         project["source_roots"] = list(self.source_roots)
         project["exclude"] = list(self.exclude)
-        if "languages" in project or self.languages != ("python",):
-            project["languages"] = list(self.languages)
+        project["languages"] = list(self.languages)
         cards = data.setdefault("cards", {})
         cards["min_tokens"] = self.min_tokens
         cards["max_tokens"] = self.max_tokens

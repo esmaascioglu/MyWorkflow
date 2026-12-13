@@ -46,7 +46,7 @@ def test_check_names_validates_and_lists_known_languages():
 
 def test_config_languages_default_and_errors(tmp_path):
     assert config.from_dict({}).languages == ("python",)
-    assert "languages" not in config.from_dict({}).to_dict()["project"]
+    assert config.from_dict({}).to_dict()["project"]["languages"] == ["python"]
     data = {"project": {"languages": ["python"]}}
     assert config.from_dict(data).to_dict()["project"]["languages"] == ["python"]
     with pytest.raises(ValueError, match="known languages: .*python"):

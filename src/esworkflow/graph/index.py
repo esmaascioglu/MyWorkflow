@@ -15,6 +15,9 @@ from pathlib import Path
 
 from esworkflow import db, gitutil, globs
 from esworkflow.graph.lang import (
+    HOOK_PARSE_LIMIT_MS,
+    INDEX_PARSE_LIMIT_MS,
+    REGISTRY,
     assign_module_ids,
     enabled_language_for,
     extension_of,
@@ -25,7 +28,7 @@ from esworkflow.graph.lang import (
 )
 from esworkflow.graph.lang.python.resolve import Resolution
 from esworkflow.graph.model import UNRESOLVED_PREFIX, Edge, Node, ParsedFile
-from esworkflow.graph.scope import in_scope  # noqa: F401 - re-exported
+from esworkflow.graph.scope import in_scope, path_in_scope
 from esworkflow.timeutil import utc_now
 
 
@@ -48,6 +51,8 @@ class IndexReport:
     modified: list[str] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
     errors: dict[str, str] = field(default_factory=dict)
+    skipped: dict[str, int] = field(default_factory=dict)  # language -> files whose parser is
+    # not installed (counted by full walks: `es init`, `es index`)
 
     @property
     def changed(self) -> bool:
@@ -61,12 +66,47 @@ def file_hash(data: bytes) -> str:
 # ---- which files belong to the index ------------------------------------------------------
 
 
+@dataclass
+class Scan:
+    files: list[str]  # files to index: enabled languages whose parser is installed
+    by_language: dict[str, int]  # every source file of a registered language under the scope
+
+    @property
+    def skipped(self) -> dict[str, int]:
+        """Files of languages whose parser is not installed, enabled or not."""
+        return {
+            name: n
+            for name, n in sorted(self.by_language.items())
+            if name in REGISTRY and not REGISTRY[name].available()
+        }
+
+
+def scan(ctx) -> Scan:
+    """One walk over the scope: the files to index, and every source file by language."""
+    files: list[str] = []
+    counts: dict[str, int] = {}
+    for rel in _walk(ctx, {ext for lang in REGISTRY.values() for ext in lang.extensions}):
+        language = language_for(rel)
+        if language is None or not path_in_scope(ctx, rel):
+            continue
+        counts[language.name] = counts.get(language.name, 0) + 1
+        if in_scope(ctx, rel):
+            files.append(rel)
+    return Scan(files=files, by_language=counts)
+
+
 def collect_files(ctx) -> list[str]:
     """Files of the enabled languages under the scope, minus the exclude patterns.
     Repo-relative POSIX paths."""
+    wanted = {ext for lang in _enabled(ctx) for ext in lang.extensions}
+    return [rel for rel in _walk(ctx, wanted) if in_scope(ctx, rel)]
+
+
+def _walk(ctx, wanted: set[str]) -> list[str]:
+    """Files with one of the `wanted` extensions under the scope folders, sorted; excluded
+    folders are not entered."""
     found: set[str] = set()
     root = ctx.root
-    wanted = {ext for lang in _enabled(ctx) for ext in lang.extensions}
     for scope in ctx.config.scope:
         top = root if scope == "." else root / scope
         if not top.is_dir():
@@ -85,9 +125,7 @@ def collect_files(ctx) -> list[str]:
             dirnames[:] = sorted(keep)
             for name in filenames:
                 if extension_of(name) in wanted:
-                    rel = rel_dir + name
-                    if in_scope(ctx, rel):
-                        found.add(rel)
+                    found.add(rel_dir + name)
     return sorted(found)
 
 
@@ -128,13 +166,16 @@ def module_id(ctx, rel_path: str, ids: dict[str, str] | None = None) -> str:
     return ids[rel_path]
 
 
-def parse_text(ctx, source: bytes | str, rel_path: str, ids=None) -> ParsedFile:
-    """Parse a file's bytes or text with its language's adapter."""
+def parse_text(
+    ctx, source: bytes | str, rel_path: str, ids=None, *, limit_ms: int = INDEX_PARSE_LIMIT_MS
+) -> ParsedFile:
+    """Parse a file's bytes or text with its language's adapter (`limit_ms` per file for
+    parsers that have a time limit)."""
     language = enabled_language_for(ctx, rel_path) or language_for(rel_path)
     mod = module_id(ctx, rel_path, ids)
     if language is None:
         return ParsedFile(rel_path, mod, [], [], f"no language for {rel_path}")
-    return language.parse(source, rel_path, mod)
+    return language.parse(source, rel_path, mod, limit_ms=limit_ms)
 
 
 @dataclass
@@ -253,6 +294,8 @@ class _Run:
         self._parsed_cache: dict[str, ParsedFile | None] = {}
         self._module_paths: dict[str, str] | None = None
         self.ids: dict[str, str] | None = None  # module ids, when non-Python files take part
+        # hooks (a session) parse one file within the hook budget; other runs get more time
+        self.limit_ms = HOOK_PARSE_LIMIT_MS if session_id else INDEX_PARSE_LIMIT_MS
 
     def snapshot(self) -> int:
         if self.snapshot_id is None:
@@ -281,7 +324,7 @@ class _Run:
         if rel_path not in self._parsed_cache:
             try:
                 data = (self.ctx.root / rel_path).read_bytes()
-                pf = parse_text(self.ctx, data, rel_path, self.ids)
+                pf = parse_text(self.ctx, data, rel_path, self.ids, limit_ms=self.limit_ms)
             except OSError:
                 pf = None
             self._parsed_cache[rel_path] = pf
@@ -336,7 +379,9 @@ class _Run:
                 report.cache_hits += 1
                 continue
             to_parse.append((rel_path, digest))
-            self._parsed_cache[rel_path] = parse_text(ctx, data, rel_path, self.ids)
+            self._parsed_cache[rel_path] = parse_text(
+                ctx, data, rel_path, self.ids, limit_ms=self.limit_ms
+            )
         deleted = sorted({p for p in deleted if p in stored})
 
         if to_parse or deleted:
@@ -651,12 +696,43 @@ def seed_branch(ctx) -> str | None:
     return source
 
 
+SKIPPED_KEY = "skipped_files:"  # meta key prefix, per branch: {language: files}
+
+
+def _record_skipped(ctx, report: IndexReport, found: Scan) -> None:
+    import json
+
+    report.skipped = found.skipped
+    with db.transaction(ctx.conn):
+        ctx.conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (SKIPPED_KEY + ctx.branch, json.dumps(report.skipped, sort_keys=True)),
+        )
+
+
+def skipped_files(ctx) -> dict[str, int]:
+    """Files the last full walk of this branch left out because their parser is missing."""
+    import json
+
+    row = ctx.conn.execute(
+        "SELECT value FROM meta WHERE key = ?", (SKIPPED_KEY + ctx.branch,)
+    ).fetchone()
+    try:
+        data = json.loads(row[0]) if row else {}
+    except ValueError:
+        return {}
+    return {str(k): int(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
 def full_index(ctx, *, session_id: str | None = None) -> IndexReport:
     seed_branch(ctx)
-    files = collect_files(ctx)
+    found = scan(ctx)
+    files = found.files
     present = set(files)
     gone = [p for p in _stored_hashes(ctx) if p not in present]
     report = _Run(ctx, "full", session_id).run(files, gone)
+    _record_skipped(ctx, report, found)
     if report.files_parsed:
         ctx.conn.execute("ANALYZE")  # statistics for the query planner (tens of ms)
     return report
@@ -682,7 +758,8 @@ def sync_with_git(ctx) -> IndexReport:
     the ones that differ from the stored hashes."""
     seed_branch(ctx)
     stored = _stored_hashes(ctx)
-    files = collect_files(ctx)
+    found = scan(ctx)
+    files = found.files
     differing = []
     for rel_path in files:
         try:
@@ -696,4 +773,5 @@ def sync_with_git(ctx) -> IndexReport:
     report = index_files(ctx, differing + gone)
     report.files_seen = len(files)
     report.cache_hits = len(files) - len(differing)
+    _record_skipped(ctx, report, found)
     return report

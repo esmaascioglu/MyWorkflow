@@ -304,6 +304,8 @@ def health(ctx, data: dict | None = None) -> dict:
                 "extensions",
             }
         )
+    skipped = _skipped_problems(ctx)
+    problems += skipped
     version = db.schema_version(conn)
     latest = max(n for n, _ in db.migrations())
     if version < latest:
@@ -320,5 +322,30 @@ def health(ctx, data: dict | None = None) -> dict:
         "vectors_available": vectors,
         "schema_version": version,
         "schema_latest": latest,
-        "problems": problems,
+        "skipped_files": {k: v for p in skipped for k, v in p["files"].items()},
+        "problems": [{k: v for k, v in p.items() if k != "files"} for p in problems],
     }
+
+
+def _skipped_problems(ctx) -> list[dict]:
+    """One problem per install command: files the last full walk left out because the parser of
+    their language is not installed."""
+    from esworkflow.graph.index import skipped_files
+    from esworkflow.graph.lang import REGISTRY
+
+    by_hint: dict[str, dict[str, int]] = {}
+    for name, n in skipped_files(ctx).items():
+        language = REGISTRY.get(name)
+        if n and language is not None and not language.available() and language.install_hint:
+            by_hint.setdefault(language.install_hint, {})[name] = n
+    out = []
+    for hint, files in sorted(by_hint.items()):
+        what = ", ".join(f"{n} {name}" for name, n in sorted(files.items()))
+        out.append(
+            {
+                "problem": f"files not indexed because their parser is not installed: {what}",
+                "fix": hint,
+                "files": files,
+            }
+        )
+    return out

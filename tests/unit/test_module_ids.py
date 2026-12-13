@@ -33,7 +33,7 @@ def toy_ts(monkeypatch):
             )
             return base
 
-        def parse(self, source, rel_path, module_id):
+        def parse(self, source, rel_path, module_id, limit_ms=None):
             text = source.decode() if isinstance(source, bytes) else source
             lines = text.splitlines(keepends=True)
             nodes = [

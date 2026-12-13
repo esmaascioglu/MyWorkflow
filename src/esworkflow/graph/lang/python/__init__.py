@@ -26,9 +26,10 @@ class PythonLanguage:
 
         return module_id_for(rel_path, source_roots, scopes)
 
-    def parse(self, source: bytes | str, rel_path: str, module_id: str):
+    def parse(self, source: bytes | str, rel_path: str, module_id: str, limit_ms=None):
         """Parse bytes (decoded by PEP 263 rules) or text. A file that cannot be decoded or
-        parsed gives a ParsedFile with `error` set and no nodes."""
+        parsed gives a ParsedFile with `error` set and no nodes. `ast` has no time limit, so
+        `limit_ms` is ignored."""
         from esworkflow.graph.lang.python.builder import decode_source, parse_source
         from esworkflow.graph.model import ParsedFile
 

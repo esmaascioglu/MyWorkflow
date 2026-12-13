@@ -64,6 +64,34 @@ class InitResult:
     graph_stats: dict | None = None
 
 
+def detect_languages(ctx) -> tuple[tuple[str, ...], list[str]]:
+    """The languages `es init` enables: always Python, plus each other language that has files
+    in the scope and whose parser is installed. A language with files but without its parser
+    gives one hint per install command."""
+    from esworkflow.graph.index import scan
+    from esworkflow.graph.lang import REGISTRY
+
+    found = scan(ctx).by_language
+    names = ["python"]
+    missing: dict[str, list[str]] = {}
+    for name in sorted(found):
+        language = REGISTRY[name]
+        if name == "python":
+            continue
+        if language.available():
+            names.append(name)
+        elif language.install_hint:
+            missing.setdefault(language.install_hint, []).append(name)
+    notes = [
+        f"found {' and '.join(langs)} files, not indexed: their parser is not installed. "
+        f"Install it with: {hint}, then run es init again"
+        for hint, langs in sorted(missing.items())
+    ]
+    if len(names) > 1:
+        notes.append(f"languages: {', '.join(names)}")
+    return tuple(names), notes
+
+
 def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = False) -> InitResult:
     """Library function behind `es init`. Safe to run again: it refreshes everything.
 
@@ -109,6 +137,12 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
 
     conn = db.open_brain_db(brain)
     ctx = Ctx(root=root, brain=brain, branch=gitutil.current_branch(root), config=cfg, conn=conn)
+    if "languages" not in cfg.raw.get("project", {}):
+        languages, notes = detect_languages(ctx)
+        cfg = dataclasses.replace(cfg, languages=languages)
+        config_mod.save_file(cfg_path, cfg)
+        ctx.config = config_mod.load_file(cfg_path)
+        messages += notes
     stages: dict[str, float] = {}
 
     t0 = time.perf_counter()

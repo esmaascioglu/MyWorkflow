@@ -196,8 +196,17 @@ def test_reexport_through_package_init():
 def test_graph_code_never_imports_or_executes():
     for file in (SRC / "graph").rglob("*.py"):
         text = file.read_text()
-        for word in ("importlib", "exec(", "eval(", "__import__"):
+        for word in ("exec(", "eval(", "__import__", "import_module"):
             assert word not in text, f"{word} used in {file}"
+        if file.name == "treesitter.py":
+            # only `find_spec`, to see whether our own optional extra is installed
+            lines = [line.strip() for line in text.splitlines() if "importlib" in line]
+            assert lines == [
+                "from importlib.util import find_spec  # checks that our own optional extra "
+                "is installed"
+            ]
+        else:
+            assert "importlib" not in text, f"importlib used in {file}"
 
 
 def test_source_text_with_unicode_and_form_feed():

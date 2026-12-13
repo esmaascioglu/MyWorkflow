@@ -1,6 +1,8 @@
 """The interoperability contract of sprint 5 (section 3). Every step extends this file.
 
 I1  Python is unchanged: golden snapshot, no tree_sitter on a Python edit.
+I2  It works without the extra: TypeScript files are skipped and counted, every command works,
+    `es status` shows one health problem with the install command, nothing raises.
 I3  Mixed repositories work: one brain, no id collisions, no edges between languages.
 I4  Old brains keep working: a sprint 4 brain migrates without a re-index and gives the same
     answers; a config without `languages` behaves as ["python"].
@@ -90,8 +92,14 @@ def test_i4_config_without_languages_is_python_only(brain):
 
     from esworkflow.brain import open_ctx
 
-    raw = tomllib.loads((brain.repo / ".es" / "config.toml").read_text(encoding="utf-8"))
-    assert "languages" not in raw.get("project", {})  # a sprint 4 config
+    path = brain.repo / ".es" / "config.toml"
+    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert raw["project"]["languages"] == ["python"]  # es init writes it
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("languages = "))
+    end = next(i for i in range(start, len(lines)) if lines[i].rstrip().endswith("]"))
+    path.write_text("\n".join(lines[:start] + lines[end + 1 :]) + "\n", encoding="utf-8")
+    assert "languages" not in tomllib.loads(path.read_text(encoding="utf-8"))["project"]
     ctx = open_ctx(brain.repo)
     try:
         assert ctx.config.languages == ("python",)
@@ -216,3 +224,97 @@ def test_i3_python_import_of_a_typescript_module_stays_unlinked(polyglot_brain):
     found = targets()
     assert "src.money" not in found and "src.money.formatPrice" not in found
     assert {"unresolved:src.money", "unresolved:src.money.formatPrice"} <= found
+
+
+# ---- I2: it works without the extra ----------------------------------------------------------
+
+
+@pytest.fixture
+def no_extra(monkeypatch):
+    """The optional extra as if it were not installed (in the CI jobs without the extra it is
+    really missing). Loading a grammar then fails like a missing package."""
+    from esworkflow.graph.lang import treesitter
+
+    treesitter.clear_caches()
+    for grammar in treesitter.GRAMMARS:
+        monkeypatch.setitem(treesitter._available, grammar, False)
+
+    def missing(grammar):
+        raise treesitter.GrammarUnavailable(f"{grammar}: not installed")
+
+    monkeypatch.setattr(treesitter, "load", missing)
+    yield
+    treesitter.clear_caches()
+
+
+def test_i2_without_the_extra_typescript_is_skipped_and_counted(sample_repo, no_extra, monkeypatch):
+    from click.testing import CliRunner
+
+    from esworkflow.brain import init_brain, open_ctx
+    from esworkflow.cli import cli
+    from esworkflow.graph.lang import REGISTRY
+    from esworkflow.overview import health
+    from tests.conftest import POLYGLOT_SCOPES
+
+    assert not REGISTRY["typescript"].available()
+    result = init_brain(sample_repo, scopes=POLYGLOT_SCOPES)
+    result.ctx.close()
+    assert result.ctx.config.languages == ("python",)
+    hints = [m for m in result.messages if "not installed" in m]
+    assert len(hints) == 1 and "esworkflow[typescript]" in hints[0]
+    ts_files = sum(1 for p in (sample_repo / "apps").rglob("*") if p.suffix in (".ts", ".tsx"))
+    assert result.index_report.skipped.get("typescript") == ts_files > 0
+
+    ctx = open_ctx(sample_repo)
+    try:
+        problems = health(ctx)["problems"]
+        missing = [p for p in problems if "parser is not installed" in p["problem"]]
+        assert len(missing) == 1 and "esworkflow[typescript]" in missing[0]["fix"]
+        langs = {r[0] for r in ctx.conn.execute("SELECT DISTINCT language FROM nodes")}
+        assert langs <= {"python", ""}
+    finally:
+        ctx.conn.close()
+
+    monkeypatch.chdir(sample_repo)
+    runner = CliRunner()
+    for args in (
+        ["status"],
+        ["status", "--json"],
+        ["index"],
+        ["impact", "report.build_report"],
+        ["why", "report.build_report"],
+        ["history", "apps/polyglot/report.py"],
+        ["check"],
+        ["mem", "search", "report"],
+        ["report", "--weeks", "1"],
+    ):
+        out = runner.invoke(cli, args)
+        assert out.exit_code == 0, (args, out.output, out.exception)
+        assert "Traceback" not in out.output
+    out = runner.invoke(cli, ["status"])
+    assert "parser is not installed" in out.output and "esworkflow[typescript]" in out.output
+    index = runner.invoke(cli, ["index"])
+    assert "skipped" in index.output and "typescript" in index.output
+
+
+def test_i2_enabled_typescript_without_the_extra_never_raises(polyglot_brain, no_extra):
+    """A config that enables TypeScript on a machine without the extra (a copied config)."""
+    from esworkflow.graph.index import full_index
+    from esworkflow.hooks import main as hook_main
+
+    ctx = polyglot_brain.ctx
+    report = full_index(ctx)
+    assert report.skipped.get("typescript", 0) >= 1 and not report.errors
+    path = polyglot_brain.repo / "apps/polyglot/report.ts"
+    for event in ("pre-edit", "post-edit"):
+        payload = {
+            "session_id": "i2-ts",
+            "cwd": str(polyglot_brain.repo),
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(path), "old_string": "rows", "new_string": "r"},
+        }
+        assert hook_main.run(["claude", event], json.dumps(payload)) in (None, "")
+    errors = polyglot_brain.db.execute(
+        "SELECT count(*) FROM hook_log WHERE session_id = 'i2-ts' AND error IS NOT NULL"
+    ).fetchone()[0]
+    assert errors == 0

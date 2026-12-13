@@ -17,6 +17,10 @@ if TYPE_CHECKING:
 # resolve(parsed, known_ids, *, lookup_module=None) -> Resolution
 Resolver = Callable[..., object]
 
+# Parse time limits per file for parsers that support one (tree-sitter).
+HOOK_PARSE_LIMIT_MS = 150
+INDEX_PARSE_LIMIT_MS = 2000
+
 
 class UnknownLanguage(ValueError):
     pass
@@ -32,7 +36,9 @@ class Language(Protocol):
 
     def module_id(self, rel_path: str, source_roots, scopes) -> str: ...
 
-    def parse(self, source: bytes | str, rel_path: str, module_id: str) -> ParsedFile: ...
+    def parse(
+        self, source: bytes | str, rel_path: str, module_id: str, limit_ms: int | None = None
+    ) -> ParsedFile: ...
 
     def resolver(self) -> Resolver: ...
 
@@ -183,8 +189,11 @@ def family_resolver(family: str) -> Resolver:
 
 def _register_builtin() -> None:
     from esworkflow.graph.lang.python import PythonLanguage
+    from esworkflow.graph.lang.typescript import JavaScriptLanguage, TypeScriptLanguage
 
     register(PythonLanguage())
+    register(TypeScriptLanguage())
+    register(JavaScriptLanguage())
 
 
 _register_builtin()
