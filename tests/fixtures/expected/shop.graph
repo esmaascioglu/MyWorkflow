@@ -1,0 +1,116 @@
+edge calls shop.api.routes.get_offer -> shop.models.Item
+edge calls shop.api.routes.get_offer -> shop.models.Offer
+edge calls shop.api.routes.get_offer -> shop.pricing.model.PriceModel
+edge calls shop.api.routes.get_offer -> shop.pricing.model.PriceModel.predict
+edge calls shop.api.routes.get_offer -> shop.pricing.rules.apply_pricing_rules
+edge calls shop.pricing.model.PriceModel.__init__ -> builtins.super
+edge calls shop.pricing.model.PriceModel.__init__ -> shop.pricing.model.BaseModel.__init__
+edge calls shop.pricing.model.PriceModel.predict -> shop.models.Offer
+edge calls shop.pricing.model.PriceModel.predict -> shop.pricing.model.PriceModel._features
+edge calls shop.pricing.model.PriceModel.predict -> shop.pricing.rules.region_adj
+edge calls shop.pricing.rules.adjust_all -> builtins.list
+edge calls shop.pricing.rules.adjust_all -> builtins.map
+edge calls shop.pricing.rules.apply_pricing_rules -> math.floor
+edge calls shop.pricing.rules.apply_pricing_rules -> shop.pricing.rules._segment_floor
+edge calls shop.pricing.rules.apply_pricing_rules -> shop.pricing.rules.apply_pricing_rules._round
+edge calls shop.pricing.rules.apply_pricing_rules -> shop.pricing.rules.region_adj
+edge calls shop.pricing.rules.apply_pricing_rules -> shop.utils.clamp
+edge calls shop.pricing.rules.apply_pricing_rules -> shop.utils.clamp
+edge calls shop.pricing.rules.apply_pricing_rules._round -> builtins.float
+edge calls shop.pricing.rules.apply_pricing_rules._round -> builtins.str
+edge calls shop.pricing.rules.apply_pricing_rules._round -> decimal.Decimal
+edge calls shop.pricing.rules.apply_pricing_rules._round -> decimal.Decimal
+edge calls shop.pricing.rules.apply_pricing_rules._round -> unresolved:Decimal(str(value)).quantize
+edge calls shop.pricing.rules.region_adj -> unresolved:REGION_FACTORS.get
+edge calls shop.utils.clamp -> builtins.max
+edge calls shop.utils.clamp -> builtins.min
+edge calls shop.utils.load_plugin -> builtins.getattr
+edge calls shop.utils.load_plugin -> importlib.import_module
+edge calls shop.utils.load_plugin -> unresolved:getattr(module, name)
+edge calls shop.utils.traced -> functools.wraps
+edge calls shop.utils.traced.wrapper -> unresolved:func
+edge calls tests.api.test_routes.test_get_offer -> shop.api.routes.get_offer
+edge calls tests.pricing.test_rules.test_floor -> shop.pricing.rules.apply_pricing_rules
+edge calls tests.pricing.test_rules.test_region_adj -> shop.pricing.rules.region_adj
+edge contains shop.api.routes -> shop.api.routes.get_offer
+edge contains shop.api.routes -> shop.api.routes.health
+edge contains shop.models -> shop.models.Item
+edge contains shop.models -> shop.models.Offer
+edge contains shop.models.Item -> shop.models.Item.__init__
+edge contains shop.pricing.model -> shop.pricing.model.BaseModel
+edge contains shop.pricing.model -> shop.pricing.model.PriceModel
+edge contains shop.pricing.model.BaseModel -> shop.pricing.model.BaseModel.__init__
+edge contains shop.pricing.model.BaseModel -> shop.pricing.model.BaseModel.describe
+edge contains shop.pricing.model.PriceModel -> shop.pricing.model.PriceModel.__init__
+edge contains shop.pricing.model.PriceModel -> shop.pricing.model.PriceModel._features
+edge contains shop.pricing.model.PriceModel -> shop.pricing.model.PriceModel.predict
+edge contains shop.pricing.rules -> shop.pricing.rules._segment_floor
+edge contains shop.pricing.rules -> shop.pricing.rules.adjust_all
+edge contains shop.pricing.rules -> shop.pricing.rules.apply_pricing_rules
+edge contains shop.pricing.rules -> shop.pricing.rules.region_adj
+edge contains shop.pricing.rules.apply_pricing_rules -> shop.pricing.rules.apply_pricing_rules._round
+edge contains shop.utils -> shop.utils.clamp
+edge contains shop.utils -> shop.utils.load_plugin
+edge contains shop.utils -> shop.utils.traced
+edge contains shop.utils.traced -> shop.utils.traced.wrapper
+edge contains tests.api.test_routes -> tests.api.test_routes.test_get_offer
+edge contains tests.pricing.test_rules -> tests.pricing.test_rules.test_floor
+edge contains tests.pricing.test_rules -> tests.pricing.test_rules.test_region_adj
+edge imports shop.api.routes -> shop.models
+edge imports shop.api.routes -> shop.pricing.model
+edge imports shop.api.routes -> shop.pricing.rules
+edge imports shop.api.routes -> shop.utils
+edge imports shop.models -> dataclasses
+edge imports shop.pricing.model -> shop.models
+edge imports shop.pricing.model -> shop.pricing.rules
+edge imports shop.pricing.rules -> decimal
+edge imports shop.pricing.rules -> math
+edge imports shop.pricing.rules -> shop.utils
+edge imports shop.utils -> functools
+edge imports shop.utils -> importlib
+edge imports tests.api.test_routes -> shop.api.routes
+edge imports tests.pricing.test_rules -> shop.pricing.rules
+edge inherits shop.pricing.model.PriceModel -> shop.pricing.model.BaseModel
+edge references shop.api.routes.get_offer -> shop.utils.traced
+edge references shop.models.Offer -> shop.models.Item
+edge references shop.pricing.rules._segment_floor -> shop.pricing.rules
+edge references shop.pricing.rules.adjust_all -> shop.pricing.rules.region_adj
+edge references shop.pricing.rules.region_adj -> shop.pricing.rules
+edge references shop.utils.traced -> shop.utils.traced.wrapper
+node shop module apps/shop/shop/__init__.py:1-1
+node shop.api module apps/shop/shop/api/__init__.py:1-1
+node shop.api.routes module apps/shop/shop/api/routes.py:1-21
+node shop.api.routes.get_offer function apps/shop/shop/api/routes.py:9-16
+node shop.api.routes.health function apps/shop/shop/api/routes.py:19-21
+node shop.models module apps/shop/shop/models.py:1-21
+node shop.models.Item class apps/shop/shop/models.py:6-13
+node shop.models.Item.__init__ method apps/shop/shop/models.py:9-13
+node shop.models.Offer class apps/shop/shop/models.py:16-21
+node shop.pricing module apps/shop/shop/pricing/__init__.py:1-1
+node shop.pricing.model module apps/shop/shop/pricing/model.py:1-30
+node shop.pricing.model.BaseModel class apps/shop/shop/pricing/model.py:7-14
+node shop.pricing.model.BaseModel.__init__ method apps/shop/shop/pricing/model.py:10-11
+node shop.pricing.model.BaseModel.describe method apps/shop/shop/pricing/model.py:13-14
+node shop.pricing.model.PriceModel class apps/shop/shop/pricing/model.py:17-30
+node shop.pricing.model.PriceModel.__init__ method apps/shop/shop/pricing/model.py:20-22
+node shop.pricing.model.PriceModel._features method apps/shop/shop/pricing/model.py:29-30
+node shop.pricing.model.PriceModel.predict method apps/shop/shop/pricing/model.py:24-27
+node shop.pricing.rules module apps/shop/shop/pricing/rules.py:1-37
+node shop.pricing.rules._segment_floor function apps/shop/shop/pricing/rules.py:35-37
+node shop.pricing.rules.adjust_all function apps/shop/shop/pricing/rules.py:30-32
+node shop.pricing.rules.apply_pricing_rules function apps/shop/shop/pricing/rules.py:12-22
+node shop.pricing.rules.apply_pricing_rules._round function apps/shop/shop/pricing/rules.py:15-16
+node shop.pricing.rules.region_adj function apps/shop/shop/pricing/rules.py:25-27
+node shop.utils module apps/shop/shop/utils.py:1-25
+node shop.utils.clamp function apps/shop/shop/utils.py:7-9
+node shop.utils.load_plugin function apps/shop/shop/utils.py:22-25
+node shop.utils.traced function apps/shop/shop/utils.py:12-19
+node shop.utils.traced.wrapper function apps/shop/shop/utils.py:15-17
+node tests module apps/shop/tests/__init__.py:1-1
+node tests.api module apps/shop/tests/api/__init__.py:1-1
+node tests.api.test_routes module apps/shop/tests/api/test_routes.py:1-6
+node tests.api.test_routes.test_get_offer function apps/shop/tests/api/test_routes.py:4-6
+node tests.pricing module apps/shop/tests/pricing/__init__.py:1-1
+node tests.pricing.test_rules module apps/shop/tests/pricing/test_rules.py:1-9
+node tests.pricing.test_rules.test_floor function apps/shop/tests/pricing/test_rules.py:4-5
+node tests.pricing.test_rules.test_region_adj function apps/shop/tests/pricing/test_rules.py:8-9

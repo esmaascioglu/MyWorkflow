@@ -62,6 +62,33 @@ def current_graph(ctx) -> tuple[list[dict], list[dict]]:
     return list(nodes.values()), edges
 
 
+def snapshot_text(ctx) -> str:
+    """The current graph of the branch as sorted text lines, for golden snapshot tests.
+
+    One line per internal node, `node <id> <kind> <path>:<start>-<end>`, and one per edge,
+    `edge <type> <source> -> <target>`. External and unresolved nodes appear as edge ends only.
+    The format is fixed: later fields are only ever added at the end of a line.
+    """
+    conn, branch = ctx.conn, ctx.branch
+    lines = [
+        f"node {r['node_id']} {r['kind']} {r['path']}:{r['start_line']}-{r['end_line']}"
+        for r in conn.execute(
+            "SELECT nv.node_id, n.kind, nv.path, nv.start_line, nv.end_line "
+            "FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
+            "WHERE nv.branch = ? AND nv.valid_to IS NULL",
+            (branch,),
+        )
+    ]
+    lines += [
+        f"edge {r['type']} {r['source']} -> {r['target']}"
+        for r in conn.execute(
+            "SELECT source, target, type FROM edges WHERE branch = ? AND valid_to IS NULL",
+            (branch,),
+        )
+    ]
+    return "".join(line + "\n" for line in sorted(lines))
+
+
 def _write_json(path: Path, data, *, indent: int | None = 1) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")

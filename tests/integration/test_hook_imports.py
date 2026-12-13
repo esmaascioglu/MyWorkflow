@@ -6,7 +6,7 @@ import sys
 
 from esworkflow.guard.flags import set_flag
 
-FORBIDDEN = ("click", "yaml", "tomli_w", "mcp", "httpx", "sqlite_vec")
+FORBIDDEN = ("click", "yaml", "tomli_w", "mcp", "httpx", "sqlite_vec", "tree_sitter")
 
 SNIPPET = """
 import io, json, sys
