@@ -71,7 +71,7 @@
   ]
  ],
  "status": {
-  "brain": "/private/var/folders/6m/v1t3jvc13ybgqvnygs79148c0000gp/T/tmpqzagx87g/repo/.es",
+  "brain": "<temporary folder>/repo/.es",
   "branch": "main",
   "card_cache_hit_rate_7d": null,
   "card_tokens_7d": 0,
@@ -120,7 +120,7 @@
   "notes_skeleton": 31,
   "reviews": 0,
   "reviews_submitted": 0,
-  "root": "/private/var/folders/6m/v1t3jvc13ybgqvnygs79148c0000gp/T/tmpqzagx87g/repo",
+  "root": "<temporary folder>/repo",
   "rules": 2,
   "scope": [
    "apps/shop"
