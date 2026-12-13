@@ -138,6 +138,9 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
     conn = db.open_brain_db(brain)
     ctx = Ctx(root=root, brain=brain, branch=gitutil.current_branch(root), config=cfg, conn=conn)
     if "languages" not in cfg.raw.get("project", {}):
+        # A config from before sprint 5: also give it the exclude patterns added since.
+        exclude = tuple(dict.fromkeys([*cfg.exclude, *config_mod.DEFAULT_EXCLUDE]))
+        ctx.config = cfg = dataclasses.replace(cfg, exclude=exclude)
         languages, notes = detect_languages(ctx)
         cfg = dataclasses.replace(cfg, languages=languages)
         config_mod.save_file(cfg_path, cfg)

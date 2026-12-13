@@ -6,3 +6,5 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+# the TypeScript fixture has a dist/ folder that the index must leave out
+!tests/fixtures/sample_repo/apps/shop-web/dist/

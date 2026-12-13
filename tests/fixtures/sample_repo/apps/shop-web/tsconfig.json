@@ -1,0 +1,14 @@
+{
+  // The web frontend of the shop. Read as data by EsWorkflow, never compiled.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "jsx": "react-jsx",
+    "strict": true,
+    "baseUrl": ".",
+    "paths": {
+      "@shop/*": ["src/*"],
+    },
+  },
+  "include": ["src", "tests"],
+}

@@ -185,43 +185,23 @@ def test_i3_polyglot_brain_holds_every_language_without_collisions(polyglot_brai
 
 def test_i3_python_import_of_a_typescript_module_stays_unlinked(polyglot_brain):
     """`web_link.py` imports `src.money`, which only the TypeScript side defines."""
-    from esworkflow.graph.index import index_files
+    from esworkflow.graph.lang import REGISTRY
 
-    db, ctx = polyglot_brain.db, polyglot_brain.ctx
-
-    def targets():
-        return {
-            r["target"]
-            for r in db.execute(
-                "SELECT target FROM edges WHERE valid_to IS NULL AND source LIKE 'web_link%'"
-            )
-        }
-
-    # Before the TypeScript module exists in the brain, the import is an external module.
-    if "src.money" not in {r[0] for r in db.execute("SELECT id FROM nodes WHERE external=0")}:
-        assert {"src.money", "src.money.formatPrice"} <= targets()
-        # Simulate the TypeScript module (the adapter arrives in step 6).
-        snap = db.execute(
-            "INSERT INTO snapshots(branch, commit_sha, dirty, kind, created_at) "
-            "VALUES ('main', NULL, 1, 'incremental', 't')"
-        ).lastrowid
-        for node_id, kind in (("src.money", "module"), ("src.money.formatPrice", "function")):
-            db.execute(
-                "INSERT INTO nodes(id, kind, external, language) VALUES (?, ?, 0, 'typescript') "
-                "ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, external = 0, "
-                "language = 'typescript'",
-                (node_id, kind),
-            )
-            db.execute(
-                "INSERT INTO node_versions(node_id, branch, content_hash, text, path, "
-                "start_line, end_line, valid_from) VALUES (?, 'main', 'h', 'x', "
-                "'apps/shop-web/src/money.ts', 1, 1, ?)",
-                (node_id, snap),
-            )
-        path = polyglot_brain.repo / "apps/polyglot/web_link.py"
-        path.write_text(path.read_text() + "\n# touched\n")
-        index_files(ctx, ["apps/polyglot/web_link.py"])
-    found = targets()
+    db = polyglot_brain.db
+    found = {
+        r["target"]
+        for r in db.execute(
+            "SELECT target FROM edges WHERE valid_to IS NULL AND source LIKE 'web_link%'"
+        )
+    }
+    internal = dict(db.execute("SELECT id, language FROM nodes WHERE external = 0"))
+    if not REGISTRY["typescript"].available():
+        # Without the extra the TypeScript side is not indexed: an ordinary external import.
+        assert {"src.money", "src.money.formatPrice"} <= found
+        return
+    assert internal["src.money"] == "typescript"
+    assert internal["src.money.formatPrice"] == "typescript"
+    assert internal["report~ts"] == "typescript" and internal["report"] == "python"
     assert "src.money" not in found and "src.money.formatPrice" not in found
     assert {"unresolved:src.money", "unresolved:src.money.formatPrice"} <= found
 
@@ -262,7 +242,11 @@ def test_i2_without_the_extra_typescript_is_skipped_and_counted(sample_repo, no_
     assert result.ctx.config.languages == ("python",)
     hints = [m for m in result.messages if "not installed" in m]
     assert len(hints) == 1 and "esworkflow[typescript]" in hints[0]
-    ts_files = sum(1 for p in (sample_repo / "apps").rglob("*") if p.suffix in (".ts", ".tsx"))
+    ts_files = sum(
+        1
+        for p in (sample_repo / "apps").rglob("*")
+        if p.suffix in (".ts", ".tsx") and not p.name.endswith(".d.ts")
+    )
     assert result.index_report.skipped.get("typescript") == ts_files > 0
 
     ctx = open_ctx(sample_repo)

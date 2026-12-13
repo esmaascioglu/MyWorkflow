@@ -1,0 +1,39 @@
+node src.api.client module apps/shop-web/src/api/client.js:1-10
+node src.api.client.fetchOffer function apps/shop-web/src/api/client.js:5-8 function
+node src.api.offers module apps/shop-web/src/api/offers.mjs:1-10
+node src.api.offers.bestOffer function apps/shop-web/src/api/offers.mjs:6-10 function
+node src.cart.base module apps/shop-web/src/cart/base.ts:1-14
+node src.cart.base.BaseCart class apps/shop-web/src/cart/base.ts:2-9 class
+node src.cart.base.BaseCart.reset method apps/shop-web/src/cart/base.ts:6-8 method
+node src.cart.base.label function apps/shop-web/src/cart/base.ts:12-14 function
+node src.cart.cart module apps/shop-web/src/cart/cart.ts:1-36
+node src.cart.cart.Cart class apps/shop-web/src/cart/cart.ts:6-36 class
+node src.cart.cart.Cart.#log method apps/shop-web/src/cart/cart.ts:21-23 method
+node src.cart.cart.Cart.add method apps/shop-web/src/cart/cart.ts:9-12 method
+node src.cart.cart.Cart.handle method apps/shop-web/src/cart/cart.ts:25-27 method
+node src.cart.cart.Cart.size method apps/shop-web/src/cart/cart.ts:33-35 method
+node src.cart.cart.Cart.total method apps/shop-web/src/cart/cart.ts:14-19 method
+node src.cart.index module apps/shop-web/src/cart/index.ts:1-4
+node src.cart.total module apps/shop-web/src/cart/total.ts:1-24
+node src.cart.total.Currency class apps/shop-web/src/cart/total.ts:12-15 enum
+node src.cart.total.Priced class apps/shop-web/src/cart/total.ts:8-10 interface
+node src.cart.total.cartTotal function apps/shop-web/src/cart/total.ts:18-21 arrow
+node src.cart.total.cartTotal.sum function apps/shop-web/src/cart/total.ts:19-19 arrow
+node src.cart.total.label function apps/shop-web/src/cart/total.ts:24-24 arrow
+node src.index module apps/shop-web/src/index.ts:1-3
+node src.money module apps/shop-web/src/money.ts:1-21
+node src.money.Money class apps/shop-web/src/money.ts:15-21 class
+node src.money.Money.constructor method apps/shop-web/src/money.ts:16-16 method
+node src.money.Money.format method apps/shop-web/src/money.ts:18-20 method
+node src.money.formatPrice function apps/shop-web/src/money.ts:9-12 function
+node src.money~js module apps/shop-web/src/money.js:1-15
+node src.money~js.Money class apps/shop-web/src/money.js:7-15 class
+node src.money~js.Money.constructor method apps/shop-web/src/money.js:8-10 method
+node src.money~js.Money.format method apps/shop-web/src/money.js:12-14 method
+node src.money~js.formatPrice function apps/shop-web/src/money.js:2-5 function
+node src.ui.Badge module apps/shop-web/src/ui/Badge.jsx:1-4
+node src.ui.Badge.Badge function apps/shop-web/src/ui/Badge.jsx:2-4 function
+node src.ui.CartView module apps/shop-web/src/ui/CartView.tsx:1-14
+node src.ui.CartView.CartView function apps/shop-web/src/ui/CartView.tsx:8-14 function
+node tests.__tests__.money_spec module apps/shop-web/tests/__tests__/money.spec.tsx:1-8
+node tests.cart_test module apps/shop-web/tests/cart.test.ts:1-10

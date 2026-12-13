@@ -77,6 +77,7 @@ DEFAULT_EXCLUDE = (
     "**/dist/**",
     "**/__pycache__/**",
     "**/.es/**",
+    "**/*.d.ts",  # TypeScript declaration files: types only, no code (sprint 5)
 )
 
 

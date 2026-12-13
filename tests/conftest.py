@@ -113,3 +113,17 @@ def polyglot_brain(sample_repo: Path):
         yield Brain(repo=sample_repo, db=ctx.conn, config=ctx.config, ctx=ctx)
     finally:
         ctx.conn.close()
+
+
+@pytest.fixture
+def shop_web_brain(sample_repo: Path):
+    """The TypeScript/JavaScript fixture alone (`apps/shop-web`); needs the typescript extra."""
+    pytest.importorskip("tree_sitter")
+    from esworkflow.brain import init_brain, open_ctx
+
+    init_brain(sample_repo, scopes=["apps/shop-web"]).ctx.close()
+    ctx = open_ctx(sample_repo)
+    try:
+        yield Brain(repo=sample_repo, db=ctx.conn, config=ctx.config, ctx=ctx)
+    finally:
+        ctx.conn.close()

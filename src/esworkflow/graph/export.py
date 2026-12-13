@@ -65,15 +65,17 @@ def current_graph(ctx) -> tuple[list[dict], list[dict]]:
 def snapshot_text(ctx) -> str:
     """The current graph of the branch as sorted text lines, for golden snapshot tests.
 
-    One line per internal node, `node <id> <kind> <path>:<start>-<end>`, and one per edge,
-    `edge <type> <source> -> <target>`. External and unresolved nodes appear as edge ends only.
-    The format is fixed: later fields are only ever added at the end of a line.
+    One line per internal node, `node <id> <kind> <path>:<start>-<end>`, followed by the
+    node's `source_kind` when it has one (`function`, `arrow`, `interface`, ...; Python nodes have
+    none), and one per edge, `edge <type> <source> -> <target>`. External and unresolved nodes
+    appear as edge ends only. The format is fixed: later fields are only ever added at the end.
     """
     conn, branch = ctx.conn, ctx.branch
     lines = [
         f"node {r['node_id']} {r['kind']} {r['path']}:{r['start_line']}-{r['end_line']}"
+        + (f" {r['source_kind']}" if r["source_kind"] else "")
         for r in conn.execute(
-            "SELECT nv.node_id, n.kind, nv.path, nv.start_line, nv.end_line "
+            "SELECT nv.node_id, n.kind, nv.path, nv.start_line, nv.end_line, n.source_kind "
             "FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
             "WHERE nv.branch = ? AND nv.valid_to IS NULL",
             (branch,),
