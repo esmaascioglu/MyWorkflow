@@ -1,6 +1,7 @@
 """The interoperability contract of sprint 5 (section 3). Every step extends this file.
 
 I1  Python is unchanged: golden snapshot, no tree_sitter on a Python edit.
+I4  Old brains keep working: a config without `languages` behaves as ["python"].
 """
 
 from __future__ import annotations
@@ -72,3 +73,21 @@ def test_i1_python_edit_never_imports_tree_sitter(brain):
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == []
+
+
+# ---- I4: old brains keep working ------------------------------------------------------------
+
+
+def test_i4_config_without_languages_is_python_only(brain):
+    import tomllib
+
+    from esworkflow.brain import open_ctx
+
+    raw = tomllib.loads((brain.repo / ".es" / "config.toml").read_text(encoding="utf-8"))
+    assert "languages" not in raw.get("project", {})  # a sprint 4 config
+    ctx = open_ctx(brain.repo)
+    try:
+        assert ctx.config.languages == ("python",)
+        assert snapshot_text(ctx) == (EXPECTED / "shop.graph").read_text(encoding="utf-8")
+    finally:
+        ctx.conn.close()

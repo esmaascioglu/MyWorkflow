@@ -82,3 +82,4 @@ class ParsedFile:
     error: str | None
     bindings: dict[str, dict[str, Binding]] = field(default_factory=dict)
     collisions: int = 0
+    language: str = "python"

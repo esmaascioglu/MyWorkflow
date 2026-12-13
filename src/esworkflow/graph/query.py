@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
+from esworkflow.graph import lang
 from esworkflow.graph.model import UNRESOLVED_PREFIX
 
 FLAG_RANK = {"red": 0, "orange": 1, "watch": 2}
-_TEST_FILE = re.compile(r"(^|/)(test_[^/]*|[^/]*_test)\.py$")
 
 
 class UnknownTarget(LookupError):
@@ -134,13 +133,13 @@ def effective_flag(ctx, node_id: str, flags: dict | None = None) -> Flag | None:
 
 
 def is_test_file(path: str | None) -> bool:
-    return bool(path) and bool(_TEST_FILE.search(path))
+    """A test file by the rules of the file's language."""
+    return lang.is_test_file(path)
 
 
 def is_test_function(node_id: str, kind: str, path: str | None) -> bool:
-    if kind not in ("function", "method") or not path:
-        return False
-    return node_id.rsplit(".", 1)[-1].startswith("test_") and bool(_TEST_FILE.search(path))
+    """A test node (a test function, or what the language counts as one)."""
+    return lang.is_test_node(node_id, kind, path)
 
 
 def tests_for(ctx, node_id: str) -> list[str]:

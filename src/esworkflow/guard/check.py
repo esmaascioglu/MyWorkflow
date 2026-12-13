@@ -12,8 +12,7 @@ from pathlib import Path
 
 from esworkflow import gitutil, paths
 from esworkflow.graph import query
-from esworkflow.graph.builder import parse_source
-from esworkflow.graph.index import in_scope, module_id, sync_with_git
+from esworkflow.graph.index import in_scope, parse_text, sync_with_git
 from esworkflow.guard.rules import check_path
 
 OK, FAIL, WARN, INFO = "ok", "fail", "warn", "info"
@@ -54,7 +53,6 @@ def _changed_nodes(ctx, files: list[str], staged: bool) -> tuple[list[str], list
     for rel_path in files:
         if not in_scope(ctx, rel_path):
             continue
-        mod = module_id(ctx, rel_path)
         old_text = gitutil.show_file(ctx.root, "HEAD", rel_path)
         if staged:
             new_text = gitutil.show_file(ctx.root, "", rel_path)  # ':path' is the index
@@ -63,10 +61,10 @@ def _changed_nodes(ctx, files: list[str], staged: bool) -> tuple[list[str], list
             new_text = (
                 disk.read_text(encoding="utf-8", errors="replace") if disk.is_file() else None
             )
-        old = {n.id: n for n in parse_source(old_text, rel_path, mod).nodes} if old_text else {}
+        old = {n.id: n for n in parse_text(ctx, old_text, rel_path).nodes} if old_text else {}
         new: dict = {}
         if new_text is not None:
-            parsed = parse_source(new_text, rel_path, mod)
+            parsed = parse_text(ctx, new_text, rel_path)
             if parsed.error:
                 broken.append(f"{rel_path}: {parsed.error}")
                 continue

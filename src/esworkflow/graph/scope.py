@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from esworkflow import globs
+from esworkflow.graph.lang import enabled_language_for
 
 
 def in_scope(ctx, rel_path: str) -> bool:
-    if not rel_path.endswith(".py"):
+    """True for a file of an enabled language under a scope folder and not excluded. Any other
+    file keeps the path rules only."""
+    if enabled_language_for(ctx, rel_path) is None:
         return False
     if globs.match_any(rel_path, ctx.config.exclude):
         return False

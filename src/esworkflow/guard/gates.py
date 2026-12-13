@@ -153,7 +153,7 @@ def _pre_edit(ctx, req: EditRequest, approved: set[str]) -> GateDecision:
     if hit is not None:
         return GateDecision("deny", hit.message, None, [])
     rel = rel_path(ctx, req)
-    if rel is None or not rel.endswith(".py") or not _in_scope(ctx, rel):
+    if rel is None or not _in_scope(ctx, rel):  # in scope: a file of an enabled language
         return GateDecision("allow", None, None, [])
 
     from esworkflow.graph.index import seed_branch
@@ -255,7 +255,7 @@ def _post_edit(ctx, req: EditRequest) -> GateDecision:
     from esworkflow.graph.index import index_files
 
     rel = rel_path(ctx, req)
-    if rel is None or not rel.endswith(".py") or not _in_scope(ctx, rel):
+    if rel is None or not _in_scope(ctx, rel):  # in scope: a file of an enabled language
         return GateDecision("allow", None, None, [])
     report = index_files(ctx, [rel], session_id=req.session_id)
     changes = (

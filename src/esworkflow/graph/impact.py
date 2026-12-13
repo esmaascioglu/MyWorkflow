@@ -8,8 +8,7 @@ from dataclasses import dataclass, field
 
 from esworkflow import gitutil
 from esworkflow.graph import query
-from esworkflow.graph.builder import parse_source
-from esworkflow.graph.index import in_scope, module_id
+from esworkflow.graph.index import in_scope, parse_text
 
 _WALK_TYPES = ("calls", "imports", "inherits")
 _LEVEL_ORDER = {"red": 0, "orange": 1, "watch": 2, None: 3}
@@ -42,14 +41,13 @@ def changes_from_git(ctx) -> dict[str, str]:
     for rel_path in gitutil.changed_files(ctx.root):
         if not in_scope(ctx, rel_path):
             continue
-        mod = module_id(ctx, rel_path)
         old_text = gitutil.show_file(ctx.root, "HEAD", rel_path)
-        old = {n.id: n for n in parse_source(old_text, rel_path, mod).nodes} if old_text else {}
+        old = {n.id: n for n in parse_text(ctx, old_text, rel_path).nodes} if old_text else {}
         disk = ctx.root / rel_path
         new = {}
         if disk.is_file():
             text = disk.read_text(encoding="utf-8", errors="replace")
-            new = {n.id: n for n in parse_source(text, rel_path, mod).nodes}
+            new = {n.id: n for n in parse_text(ctx, text, rel_path).nodes}
         for node_id, node in new.items():
             if node_id not in old:
                 out[node_id] = "added"
@@ -71,9 +69,8 @@ def changed_nodes_from_git(ctx) -> tuple[list[str], dict[str, tuple[str, int]]]:
     for rel_path in gitutil.changed_files(ctx.root):
         if not in_scope(ctx, rel_path):
             continue
-        mod = module_id(ctx, rel_path)
         old_text = gitutil.show_file(ctx.root, "HEAD", rel_path)
-        old = {n.id: n for n in parse_source(old_text, rel_path, mod).nodes} if old_text else {}
+        old = {n.id: n for n in parse_text(ctx, old_text, rel_path).nodes} if old_text else {}
         disk = ctx.root / rel_path
         new: dict = {}
         if disk.is_file():
@@ -82,7 +79,7 @@ def changed_nodes_from_git(ctx) -> tuple[list[str], dict[str, tuple[str, int]]]:
             except OSError:
                 new_text = None
             if new_text is not None:
-                new = {n.id: n for n in parse_source(new_text, rel_path, mod).nodes}
+                new = {n.id: n for n in parse_text(ctx, new_text, rel_path).nodes}
         for node_id, node in new.items():
             before = old.get(node_id)
             if before is None or before.content_hash != node.content_hash:

@@ -14,9 +14,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from esworkflow import db, gitutil, globs
-from esworkflow.graph.builder import decode_source, module_id_for, parse_source
+from esworkflow.graph.lang import (
+    enabled_language_for,
+    extension_of,
+    family_resolver,
+    group_by_family,
+    language_for,
+)
 from esworkflow.graph.model import UNRESOLVED_PREFIX, Edge, Node, ParsedFile
-from esworkflow.graph.resolve import resolve_full
 from esworkflow.graph.scope import in_scope  # noqa: F401 - re-exported
 from esworkflow.timeutil import utc_now
 
@@ -54,9 +59,11 @@ def file_hash(data: bytes) -> str:
 
 
 def collect_files(ctx) -> list[str]:
-    """All `*.py` files under the scope, minus the exclude patterns. Repo-relative POSIX paths."""
+    """Files of the enabled languages under the scope, minus the exclude patterns.
+    Repo-relative POSIX paths."""
     found: set[str] = set()
     root = ctx.root
+    wanted = {ext for lang in _enabled(ctx) for ext in lang.extensions}
     for scope in ctx.config.scope:
         top = root if scope == "." else root / scope
         if not top.is_dir():
@@ -74,15 +81,46 @@ def collect_files(ctx) -> list[str]:
                 keep.append(name)
             dirnames[:] = sorted(keep)
             for name in filenames:
-                if name.endswith(".py"):
+                if extension_of(name) in wanted:
                     rel = rel_dir + name
                     if in_scope(ctx, rel):
                         found.add(rel)
     return sorted(found)
 
 
+def _enabled(ctx):
+    from esworkflow.graph.lang import enabled
+
+    return enabled(ctx)
+
+
 def module_id(ctx, rel_path: str) -> str:
-    return module_id_for(rel_path, ctx.config.source_roots, ctx.config.scope)
+    language = language_for(rel_path)
+    if language is None:  # not a source file: the Python rule, as before the registry
+        language = language_for("x.py")
+    return language.module_id(rel_path, ctx.config.source_roots, ctx.config.scope)
+
+
+def parse_text(ctx, source: bytes | str, rel_path: str) -> ParsedFile:
+    """Parse a file's bytes or text with its language's adapter."""
+    language = enabled_language_for(ctx, rel_path) or language_for(rel_path)
+    mod = module_id(ctx, rel_path)
+    if language is None:
+        return ParsedFile(rel_path, mod, [], [], f"no language for {rel_path}")
+    return language.parse(source, rel_path, mod)
+
+
+def resolve_full(parsed: list[ParsedFile], known, *, lookup_module=None):
+    """Resolve each language family with its own resolver and merge the results."""
+    from esworkflow.graph.lang.python.resolve import Resolution
+
+    out = Resolution(edges=[])
+    for family, files in group_by_family(parsed).items():
+        part = family_resolver(family)(files, known, lookup_module=lookup_module)
+        out.edges.extend(part.edges)
+        out.external.update(part.external)
+        out.unresolved.update(part.unresolved)
+    return out
 
 
 # ---- database reads -----------------------------------------------------------------------
@@ -154,8 +192,8 @@ class _Run:
         if rel_path not in self._parsed_cache:
             try:
                 data = (self.ctx.root / rel_path).read_bytes()
-                pf = parse_source(decode_source(data), rel_path, module_id(self.ctx, rel_path))
-            except (OSError, SyntaxError, UnicodeDecodeError, LookupError):
+                pf = parse_text(self.ctx, data, rel_path)
+            except OSError:
                 pf = None
             self._parsed_cache[rel_path] = pf
         return self._parsed_cache[rel_path]
@@ -193,14 +231,7 @@ class _Run:
                 report.cache_hits += 1
                 continue
             to_parse.append((rel_path, digest))
-            try:
-                text = decode_source(data)
-            except (SyntaxError, UnicodeDecodeError, LookupError) as exc:
-                self._parsed_cache[rel_path] = ParsedFile(
-                    rel_path, module_id(ctx, rel_path), [], [], f"{type(exc).__name__}: {exc}"
-                )
-                continue
-            self._parsed_cache[rel_path] = parse_source(text, rel_path, module_id(ctx, rel_path))
+            self._parsed_cache[rel_path] = parse_text(ctx, data, rel_path)
         deleted = sorted({p for p in deleted if p in stored})
 
         if to_parse or deleted:

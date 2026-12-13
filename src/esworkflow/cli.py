@@ -54,9 +54,10 @@ def repo_target(ctx, target: str) -> str:
     """
     from esworkflow import paths
     from esworkflow.graph import query
+    from esworkflow.graph.lang import language_for
 
     candidate = Path(target)
-    if candidate.suffix == ".py" or "/" in target or candidate.exists():
+    if language_for(target) is not None or "/" in target or candidate.exists():
         if candidate.exists():
             try:
                 return paths.rel(candidate.resolve(), Path.cwd(), root=ctx.root)

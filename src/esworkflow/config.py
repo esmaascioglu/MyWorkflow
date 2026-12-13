@@ -86,6 +86,7 @@ class Config:
     scope: tuple[str, ...] = (".",)
     source_roots: tuple[str, ...] = (".",)
     exclude: tuple[str, ...] = DEFAULT_EXCLUDE
+    languages: tuple[str, ...] = ("python",)
     min_tokens: int = 150
     max_tokens: int = 500
     hook_budget_tokens: int = 1500
@@ -99,6 +100,8 @@ class Config:
         project["scope"] = list(self.scope)
         project["source_roots"] = list(self.source_roots)
         project["exclude"] = list(self.exclude)
+        if "languages" in project or self.languages != ("python",):
+            project["languages"] = list(self.languages)
         cards = data.setdefault("cards", {})
         cards["min_tokens"] = self.min_tokens
         cards["max_tokens"] = self.max_tokens
@@ -201,6 +204,9 @@ class Config:
 
 
 def from_dict(data: dict[str, Any]) -> Config:
+    """Raises ValueError (`UnknownLanguage`) for a language name the registry does not know."""
+    from esworkflow.graph.lang import check_names
+
     project = data.get("project", {})
     cards = data.get("cards", {})
     guard = data.get("guard", {})
@@ -210,6 +216,7 @@ def from_dict(data: dict[str, Any]) -> Config:
         scope=tuple(project.get("scope", defaults.scope)),
         source_roots=tuple(project.get("source_roots", project.get("scope", defaults.scope))),
         exclude=tuple(project.get("exclude", defaults.exclude)),
+        languages=check_names(project.get("languages", defaults.languages)),
         min_tokens=int(cards.get("min_tokens", defaults.min_tokens)),
         max_tokens=int(cards.get("max_tokens", defaults.max_tokens)),
         hook_budget_tokens=int(cards.get("hook_budget_tokens", defaults.hook_budget_tokens)),
@@ -292,15 +299,10 @@ def _norm_scope(scope: str) -> str:
 
 
 def _has_src_packages(scope_dir: Path) -> bool:
-    src = scope_dir / "src"
-    if not src.is_dir():
-        return False
-    for child in src.iterdir():
-        if child.is_dir() and (child / "__init__.py").is_file():
-            return True
-        if child.is_file() and child.suffix == ".py":
-            return True
-    return False
+    """Source roots stay Python-only: asked through the Python adapter."""
+    from esworkflow.graph.lang import REGISTRY
+
+    return REGISTRY["python"].has_source_packages(scope_dir / "src")
 
 
 def default_config(repo_root: Path, scopes: list[str] | None) -> tuple[Config, list[str]]:

@@ -15,6 +15,7 @@ from pathlib import PurePosixPath
 
 from esworkflow import db, gitutil
 from esworkflow.graph import query
+from esworkflow.graph.lang import language_for
 from esworkflow.timeutil import utc_now
 from esworkflow.vault import frontmatter
 from esworkflow.vault.files import VAULT, vault_dir, write_atomic  # noqa: F401
@@ -73,7 +74,8 @@ def _current_nodes(ctx) -> list[dict]:
 
 
 def _package_of(module_id: str, path: str) -> str:
-    if PurePosixPath(path).name == "__init__.py":
+    language = language_for(path)
+    if language is not None and getattr(language, "is_package_init", lambda p: False)(path):
         return module_id
     return module_id.rpartition(".")[0] or PurePosixPath(path).parent.name or "(root)"
 
@@ -316,7 +318,9 @@ def write_skeleton(ctx) -> VaultReport:
             if flag:
                 facts += f" · Flag: {flag.level} ({flag.reason})"
             lines += [facts, ""]
-            doc = _docstring(n["text"]) if n["kind"] != "module" else n["doc"]
+            # Python keeps the whole docstring; other languages have the first doc line.
+            python = getattr(language_for(n["path"]), "name", None) == "python"
+            doc = _docstring(n["text"]) if n["kind"] != "module" and python else n["doc"]
             if doc:
                 lines += [doc.strip(), ""]
             pkg = next(

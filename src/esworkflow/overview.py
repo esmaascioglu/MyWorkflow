@@ -8,6 +8,7 @@ from pathlib import Path
 
 from esworkflow.graph import query
 from esworkflow.graph.export import graph_counts
+from esworkflow.graph.lang import language_for
 from esworkflow.vault import skeleton
 
 
@@ -211,7 +212,7 @@ def history(ctx, target: str | None, limit: int = 20) -> dict:
     try:
         kind, _ = query.resolve_target(ctx, target)
     except query.UnknownTarget:  # a deleted node or file still has a history
-        kind = "file" if target.endswith(".py") else "node"
+        kind = "file" if language_for(target) is not None else "node"
     if kind == "file":
         where, params = "nv.path = ?", (target,)
     else:
