@@ -120,6 +120,13 @@ criterion.
 | `es purge --yes` leaves no trace; `git status --porcelain` empty before and after | yes: `tests/integration/test_purge.py` (fixture); dry run only here |
 | The path audit test passes | yes: `tests/integration/test_path_audit.py` |
 | Synthetic measurements recorded; the two caches added with tests or documented as not needed | yes: DECISIONS (step 7, step 8): query cache added, impact cache not needed |
-| CI is green on macOS and Linux | open: CI runs on push; `sprint-4` is not pushed yet |
+| CI is green on macOS and Linux | yes: run 49160298026 on `main` (2026-12-13), Ubuntu and macOS × Python 3.11 and 3.13, all four jobs green; the `sprint-4` and tag runs too |
 | The acceptance run is recorded here | yes |
-| `v0.1.0` is tagged | after this commit (local tag; pushed when the developer says so) |
+| `v0.1.0` is tagged | yes: tag on `517b9b3`, pushed 2026-12-13 |
+
+## Follow-up — 2026-12-13
+
+`sprint-4`, `main` and `v0.1.0` were pushed; CI was green on all four jobs. GitHub warned that
+`actions/checkout@v4` and `astral-sh/setup-uv@v6` target Node.js 20, which it is retiring. Both
+were moved to Node.js 24 releases: `actions/checkout@v7` and `astral-sh/setup-uv` v10.4.2.
+setup-uv no longer publishes major tags (from v8 on), so it is pinned to the release's commit.
