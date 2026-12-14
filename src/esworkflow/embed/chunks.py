@@ -19,7 +19,8 @@ from dataclasses import dataclass, field
 from esworkflow import db
 from esworkflow.tokens import tokens
 
-CHUNK_FORMAT = "2"  # 1: sprint 1 keyword chunks; 2: sprint 3 builders below
+CHUNK_FORMAT = "3"  # 1: sprint 1 keyword chunks; 2: sprint 3 builders; 3: code starts with
+# the language name (sprint 5)
 SPLIT_ABOVE = 800
 PART_SIZE = 600
 OVERLAP = 80
@@ -43,8 +44,9 @@ def content_hash(text: str) -> str:
 # ---- text builders --------------------------------------------------------------------------
 
 
-def code_text(node_id: str, doc: str | None, source: str) -> str:
-    head = f"# {node_id}\n" + (f"{doc}\n" if doc else "")
+def code_text(node_id: str, doc: str | None, source: str, language: str = "python") -> str:
+    """`python # shop.pricing.rules.apply_pricing_rules`, the doc line, then the source."""
+    head = f"{language or 'python'} # {node_id}\n" + (f"{doc}\n" if doc else "")
     return head + source
 
 
@@ -112,7 +114,8 @@ def _wanted(ctx) -> dict[tuple[str, str, int, str], dict]:
             }
 
     for r in conn.execute(
-        "SELECT nv.node_id, nv.path, nv.text, nv.doc FROM node_versions nv JOIN nodes n "
+        "SELECT nv.node_id, nv.path, nv.text, nv.doc, n.language FROM node_versions nv "
+        "JOIN nodes n "
         "ON n.id = nv.node_id WHERE nv.branch = ? AND nv.valid_to IS NULL AND n.external = 0",
         (ctx.branch,),
     ):
@@ -122,7 +125,7 @@ def _wanted(ctx) -> dict[tuple[str, str, int, str], dict]:
             ctx.branch,
             r["node_id"],
             r["path"],
-            code_text(r["node_id"], r["doc"], r["text"]),
+            code_text(r["node_id"], r["doc"], r["text"], r["language"]),
             split=True,
         )
 

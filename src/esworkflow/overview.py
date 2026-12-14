@@ -13,6 +13,8 @@ from esworkflow.vault import skeleton
 
 
 def status(ctx) -> dict:
+    from esworkflow.graph.index import language_stats
+
     conn = ctx.conn
     counts = graph_counts(ctx)
     since = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -45,6 +47,10 @@ def status(ctx) -> dict:
             "SELECT count(*) FROM files WHERE branch = ? AND error IS NOT NULL", (ctx.branch,)
         ).fetchone()[0],
         **counts,
+        "languages": {
+            language: {"files": s["files"], "nodes": s["nodes"]}
+            for language, s in language_stats(ctx).items()
+        },
         "notes": notes_total,
         "notes_skeleton": notes_total - edited,
         "notes_edited": edited,
@@ -182,6 +188,8 @@ def describe(ctx, node_id: str) -> dict:
     return {
         "id": node_id,
         "kind": info["kind"],
+        "language": info["language"],
+        "source_kind": info["source_kind"],
         "path": info["path"],
         "start_line": info["start_line"],
         "end_line": info["end_line"],

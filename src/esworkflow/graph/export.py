@@ -17,8 +17,8 @@ def current_graph(ctx) -> tuple[list[dict], list[dict]]:
     conn, branch = ctx.conn, ctx.branch
     nodes: dict[str, dict] = {}
     for r in conn.execute(
-        "SELECT nv.node_id, n.kind, nv.path, nv.start_line, nv.end_line, nv.text "
-        "FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
+        "SELECT nv.node_id, n.kind, nv.path, nv.start_line, nv.end_line, nv.text, n.language, "
+        "n.source_kind FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
         "WHERE nv.branch = ? AND nv.valid_to IS NULL ORDER BY nv.path, nv.start_line, nv.node_id",
         (branch,),
     ):
@@ -31,6 +31,8 @@ def current_graph(ctx) -> tuple[list[dict], list[dict]]:
             "end_line": r["end_line"],
             "external": False,
             "text": r["text"],
+            "language": r["language"],
+            "source_kind": r["source_kind"],
         }
     edges = []
     for r in conn.execute(
@@ -47,7 +49,9 @@ def current_graph(ctx) -> tuple[list[dict], list[dict]]:
             chunk = ids[i : i + 500]
             marks = ",".join("?" * len(chunk))
             for r in conn.execute(
-                f"SELECT id, kind, external FROM nodes WHERE id IN ({marks})", chunk
+                f"SELECT id, kind, external, language, source_kind FROM nodes "
+                f"WHERE id IN ({marks})",
+                chunk,
             ):
                 nodes[r["id"]] = {
                     "id": r["id"],
@@ -58,6 +62,8 @@ def current_graph(ctx) -> tuple[list[dict], list[dict]]:
                     "end_line": None,
                     "external": bool(r["external"]),
                     "text": "",
+                    "language": r["language"] or None,
+                    "source_kind": r["source_kind"],
                 }
     return list(nodes.values()), edges
 

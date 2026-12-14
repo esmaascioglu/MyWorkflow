@@ -211,6 +211,10 @@ def status(as_json: bool) -> None:
     )
     kinds = ", ".join(f"{k} {v}" for k, v in sorted(data["nodes_by_kind"].items()))
     click.echo(f"nodes: {data['nodes']} ({kinds})")
+    langs = ", ".join(
+        f"{name} {s['files']} files {s['nodes']} nodes" for name, s in data["languages"].items()
+    )
+    click.echo(f"languages: {langs or 'none'}")
     types = ", ".join(f"{k} {v}" for k, v in sorted(data["edges_by_type"].items()))
     click.echo(f"edges: {data['edges']} ({types})")
     click.echo(
@@ -374,7 +378,9 @@ def why(target: str) -> None:
     ctx.close()
     if kind == "node":
         d = infos[0]
-        click.echo(f"{d['id']} ({d['kind']})")
+        from esworkflow.cards.card import kind_label
+
+        click.echo(f"{d['id']} ({kind_label(d)})")
         click.echo(f"  where: {d['path']}:{d['start_line']}-{d['end_line']}")
         if d["doc"]:
             click.echo(f"  does: {d['doc']}")

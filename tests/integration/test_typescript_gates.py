@@ -191,3 +191,24 @@ def test_i5_python_and_typescript_in_one_session(polyglot_brain, client):
     for payload in (ts, py):
         out = json.loads(run([client, "pre-edit"], payload))
         assert "permissionDecision" not in out["hookSpecificOutput"]
+
+
+@pytest.mark.parametrize("tool", ["Write", "MultiEdit"])
+def test_i5_write_and_multiedit_on_typescript(shop_web_brain, tool):
+    b = shop_web_brain
+    set_flag(b.ctx, ADD, "red", "the cart contract", "cli")
+    path = b.repo / "apps/shop-web/src/cart/cart.ts"
+    if tool == "Write":
+        tool_input = {"file_path": str(path), "content": "export class Cart {}\n"}
+    else:
+        tool_input = {
+            "file_path": str(path),
+            "edits": [
+                {"old_string": "    this.items.push(cents);", "new_string": "    // push"},
+                {"old_string": "  #log(message", "new_string": "  #log(text"},
+            ],
+        }
+    payload = {"session_id": "i5-tools", "cwd": str(b.repo), "tool_name": tool}
+    payload["tool_input"] = tool_input
+    out = json.loads(run(["claude", "pre-edit"], json.dumps(payload)))
+    assert out["hookSpecificOutput"]["permissionDecision"] == "ask"

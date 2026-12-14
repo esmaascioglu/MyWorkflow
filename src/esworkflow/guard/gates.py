@@ -59,6 +59,7 @@ def log_hook(
     decision: GateDecision | None,
     ms: float,
     error: str | None = None,
+    language: str | None = None,
 ) -> None:
     context = decision.context if decision else None
     label = None
@@ -67,8 +68,8 @@ def log_hook(
         label = "none" if decision.action == "allow" and not context else decision.action
     ctx.conn.execute(
         "INSERT INTO hook_log(session_id, provider, event, node_ids, decision, tokens_added, "
-        "cards, cache_hits, cache_misses, ms, error, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "cards, cache_hits, cache_misses, ms, error, created_at, language) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             session_id,
             provider,
@@ -82,8 +83,18 @@ def log_hook(
             ms,
             error,
             utc_now(),
+            language,
         ),
     )
+
+
+def _language(ctx, req: EditRequest) -> str | None:
+    """The language of the edited file, by extension (no parser), for the hook log."""
+    from esworkflow.graph.lang import language_for
+
+    rel = rel_path(ctx, req)
+    language = language_for(rel) if rel else None
+    return language.name if language else None
 
 
 def rel_path(ctx, req: EditRequest) -> str | None:
@@ -144,6 +155,7 @@ def pre_edit(ctx, req: EditRequest, *, approved: set[str] | None = None) -> Gate
             event="pre-edit",
             decision=decision,
             ms=(time.perf_counter() - start) * 1000,
+            language=_language(ctx, req),
         )
     return decision
 
@@ -246,6 +258,7 @@ def post_edit(ctx, req: EditRequest) -> GateDecision:
             event="post-edit",
             decision=decision,
             ms=(time.perf_counter() - start) * 1000,
+            language=_language(ctx, req),
         )
     return decision
 

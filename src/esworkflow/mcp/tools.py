@@ -61,7 +61,7 @@ def call(tool: str, **kwargs) -> dict:
         from esworkflow import sessions
 
         session = sessions.active(ctx, os.environ.get("ES_PROVIDER"))
-        result = TOOLS[tool](ctx, session, **kwargs)
+        result = _add_languages(ctx, TOOLS[tool](ctx, session, **kwargs))
     except Exception as exc:  # noqa: BLE001 - every error becomes an error object
         from esworkflow.graph.query import UnknownTarget
         from esworkflow.memory import MemoryInputError
@@ -105,6 +105,33 @@ def _node_ids(result: dict) -> list[str]:
             if isinstance(item, dict) and item.get("node_id"):
                 found.append(item["node_id"])
     return list(dict.fromkeys(found))[:50]
+
+
+_NODE_LISTS = ("results", "cards", "affected", "changed_nodes", "affected_nodes", "versions")
+
+
+def _add_languages(ctx, result: dict) -> dict:
+    """Every node object (a dict with `node_id`) gains `language` (sprint 5); external and
+    unresolved nodes, notes and memory hits have none and stay as they are."""
+    items = [
+        item
+        for key in _NODE_LISTS
+        for item in (result.get(key) or [] if isinstance(result, dict) else [])
+        if isinstance(item, dict) and item.get("node_id")
+    ]
+    ids = sorted({item["node_id"] for item in items})
+    languages: dict[str, str] = {}
+    for i in range(0, len(ids), 500):
+        chunk = ids[i : i + 500]
+        marks = ",".join("?" * len(chunk))
+        for r in ctx.conn.execute(
+            f"SELECT id, language FROM nodes WHERE id IN ({marks}) AND language != ''", chunk
+        ):
+            languages[r["id"]] = r["language"]
+    for item in items:
+        if item["node_id"] in languages:
+            item.setdefault("language", languages[item["node_id"]])
+    return result
 
 
 # ---- the tools -----------------------------------------------------------------------------

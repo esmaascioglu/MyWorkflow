@@ -123,9 +123,9 @@ def test_old_chunk_format_is_rebuilt_before_embedding(brain, embed_server):
     assert report.error is None and report.embedded > 0
     assert not any(t.startswith("old format") for t in embed_server.inputs)
     texts = [r[0] for r in brain.db.execute("SELECT text FROM chunks WHERE kind = 'code'")]
-    assert texts and all(t.startswith("# ") for t in texts)
+    assert texts and all(t.startswith("python # ") for t in texts)
     key = f"chunk_format:{brain.ctx.branch}"
-    assert brain.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()[0] == "2"
+    assert brain.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()[0] == "3"
 
 
 def test_current_chunk_format_is_not_rebuilt(brain, embed_server, monkeypatch):

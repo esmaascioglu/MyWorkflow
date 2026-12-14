@@ -66,7 +66,8 @@ def component_note_path(package: str) -> str:
 def _current_nodes(ctx) -> list[dict]:
     rows = ctx.conn.execute(
         "SELECT nv.node_id AS id, n.kind, nv.path, nv.start_line, nv.end_line, nv.doc, "
-        "nv.content_hash, nv.text FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
+        "nv.content_hash, nv.text, n.language FROM node_versions nv JOIN nodes n "
+        "ON n.id = nv.node_id "
         "WHERE nv.branch = ? AND nv.valid_to IS NULL ORDER BY nv.path, nv.start_line",
         (ctx.branch,),
     ).fetchall()
@@ -89,8 +90,10 @@ def _caller_counts(ctx) -> dict[str, int]:
     return {r["target"]: r["n"] for r in rows}
 
 
-def _signature(text: str, kind: str) -> str:
+def _signature(text: str, kind: str, language: str = "python") -> str:
     lines = text.splitlines()
+    if language != "python":
+        return _brace_signature(lines)
     keyword = "class " if kind == "class" else "def "
     for i, line in enumerate(lines):
         stripped = line.strip()
@@ -102,6 +105,23 @@ def _signature(text: str, kind: str) -> str:
                 sig.append(lines[j].strip())
             return " ".join(sig)
     return lines[0].strip() if lines else ""
+
+
+def _brace_signature(lines: list[str]) -> str:
+    """TypeScript and JavaScript: the declaration up to its body (`{` or `=>`), comments and
+    decorators skipped."""
+    sig: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not sig and (not stripped or stripped.startswith(("/*", "*", "//", "@"))):
+            continue
+        sig.append(stripped)
+        joined = " ".join(sig)
+        if "=>" in joined:
+            return joined[: joined.index("=>") + 2]
+        if stripped.endswith(("{", ";")) or len(sig) >= 20:
+            return joined.removesuffix("{").rstrip()
+    return " ".join(sig)
 
 
 def _docstring(text: str) -> str | None:
@@ -194,8 +214,8 @@ class _Writer:
             self.report.removed.append(rel)
 
 
-def _meta(doc_type: str, doc_id: str, node_ids, hashes, base, summary) -> dict:
-    return {
+def _meta(doc_type: str, doc_id: str, node_ids, hashes, base, summary, language=None) -> dict:
+    meta = {
         "schema": "vault/v1",
         "doc_id": doc_id,
         "type": doc_type,
@@ -204,6 +224,9 @@ def _meta(doc_type: str, doc_id: str, node_ids, hashes, base, summary) -> dict:
         "generated_by": GENERATOR,
         "knowledge": {"status": "current", "confidence": "verified"},
     }
+    if language:
+        meta["language"] = language  # sprint 5: one name, or names joined by ", "
+    return meta
 
 
 def select_symbols(ctx, nodes: list[dict], flags: dict) -> list[str]:
@@ -303,6 +326,7 @@ def write_skeleton(ctx) -> VaultReport:
                 {m["id"]: m["content_hash"] for m in mods},
                 base,
                 summary,
+                ", ".join(sorted({m["language"] or "python" for m in mods})),
             )
             writer.write(component_note_path(pkg), meta, "\n".join(lines) + "\n")
 
@@ -310,7 +334,8 @@ def write_skeleton(ctx) -> VaultReport:
             n = by_id[node_id]
             lines = [f"# {node_id}", ""]
             if n["kind"] != "module":
-                lines += ["```python", _signature(n["text"], n["kind"]), "```", ""]
+                language = n["language"] or "python"
+                lines += [f"```{language}", _signature(n["text"], n["kind"], language), "```", ""]
             facts = (
                 f"Kind: {n['kind']} · File: `{n['path']}` lines {n['start_line']}–{n['end_line']}"
             )
@@ -342,6 +367,7 @@ def write_skeleton(ctx) -> VaultReport:
                 {node_id: n["content_hash"]},
                 base,
                 n["doc"],
+                n["language"] or "python",
             )
             writer.write(symbol_note_path(node_id), meta, "\n".join(lines) + "\n")
 

@@ -12,7 +12,7 @@ from esworkflow.timeutil import utc_now
 
 def test_healthy_brain(brain):
     h = health(brain.ctx, {"vectors_available": None})
-    assert h["problems"] == [] and h["schema_version"] == h["schema_latest"] == 6
+    assert h["problems"] == [] and h["schema_version"] == h["schema_latest"] == 7
 
 
 def test_problems_and_fixes(brain, monkeypatch):

@@ -232,6 +232,17 @@ def guardrail_metrics(data: Data, in_group) -> dict:
             "p50_ms": round(median(ms), 1),
             "p95_ms": round(percentile(ms, 0.95), 1),
         }
+    latency_by_language = {}
+    for language in sorted({h.get("language") for h in hooks if h.get("language")}):
+        latency_by_language[language] = {}
+        for event in ("pre-edit", "post-edit"):
+            ms = [h["ms"] for h in hooks if h["event"] == event and h.get("language") == language]
+            if ms:
+                latency_by_language[language][event] = {
+                    "n": len(ms),
+                    "p50_ms": round(median(ms), 1),
+                    "p95_ms": round(percentile(ms, 0.95), 1),
+                }
     per_session = defaultdict(int)
     for s, g in data.sessions.items():
         if in_group(g):
@@ -252,6 +263,7 @@ def guardrail_metrics(data: Data, in_group) -> dict:
         ),
         "stop_approval_rate_codex": rate(codex_used, len(codex_denies)),
         "hook_latency": latency,
+        "hook_latency_by_language": latency_by_language,
         "hook_errors": sum(1 for h in hooks if h["error"]),
         "hook_calls": len(hooks),
         "context_added_mean": round(statistics.fmean(sums), 1) if sums else None,
@@ -542,6 +554,20 @@ def render(report: dict) -> str:
                 ),
             )
         )
+    by_language = guard.get("hook_latency_by_language", {})
+    for language in by_language:
+        for event in by_language[language]:
+            spec.append(
+                (
+                    f"latency {event} {language} p50/p95 ms",
+                    f"hook_latency_by_language.{language}.{event}.p95_ms",
+                    lambda m, lang=language, e=event: (
+                        "{p50_ms}/{p95_ms} (n={n})".format(**m["hook_latency_by_language"][lang][e])
+                        if e in m.get("hook_latency_by_language", {}).get(lang, {})
+                        else "n/a"
+                    ),
+                )
+            )
     spec += [
         ("hook errors", "hook_errors", lambda m: f"{m['hook_errors']} of {m['hook_calls']}"),
         (
