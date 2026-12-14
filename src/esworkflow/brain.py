@@ -92,6 +92,54 @@ def detect_languages(ctx) -> tuple[tuple[str, ...], list[str]]:
     return tuple(names), notes
 
 
+def _settle_languages(ctx, cfg, created: bool):
+    """`[project] languages` (and the excludes added since sprint 4) for `es init`.
+
+    A new config, or one written before sprint 5 (no `languages`), gets the detected languages.
+    An older config also gets `ADDED_EXCLUDE`, not the whole default list. Otherwise the
+    languages stay as written, except that a language the last walk skipped because its parser
+    was missing, and whose parser is installed now, is added: that is what the install hint of
+    the first run promised. A language removed while its parser was installed is never skipped,
+    so it stays removed. Returns (config, changed `[project]` keys, messages)."""
+    import dataclasses
+
+    from esworkflow.graph.index import skipped_files
+    from esworkflow.graph.lang import REGISTRY
+
+    if "languages" not in cfg.raw.get("project", {}):
+        changed = ["languages"]
+        if not created:
+            exclude = tuple(dict.fromkeys([*cfg.exclude, *config_mod.ADDED_EXCLUDE]))
+            if exclude != cfg.exclude:
+                changed.append("exclude")
+            ctx.config = cfg = dataclasses.replace(cfg, exclude=exclude)
+        languages, notes = detect_languages(ctx)
+        return dataclasses.replace(cfg, languages=languages), changed, notes
+    added = [
+        name
+        for name in sorted(skipped_files(ctx))
+        if name in REGISTRY and name not in cfg.languages and REGISTRY[name].available()
+    ]
+    if not added:
+        return cfg, [], []
+    cfg = dataclasses.replace(cfg, languages=(*cfg.languages, *added))
+    note = f"languages: added {', '.join(added)} (their parser is installed now)"
+    return cfg, ["languages"], [note]
+
+
+def _update_project(path: Path, cfg, keys: list[str]) -> None:
+    """Write the changed `[project]` keys into an existing config by editing its text, so the
+    developer's comments survive; a rewrite only when the text edit fails."""
+    try:
+        for key in keys:
+            config_mod.set_value(path, "project", key, list(getattr(cfg, key)))
+        written = config_mod.load_file(path)
+        if any(getattr(written, key) != getattr(cfg, key) for key in keys):
+            raise ValueError("the edited config does not hold the new values")
+    except (ValueError, OSError):
+        config_mod.save_file(path, cfg)
+
+
 def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = False) -> InitResult:
     """Library function behind `es init`. Safe to run again: it refreshes everything.
 
@@ -130,22 +178,21 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
                 cfg = dataclasses.replace(cfg, scope=fresh.scope, source_roots=fresh.source_roots)
                 config_mod.save_file(cfg_path, cfg)
             messages += notes
-    else:
+    created = not cfg_path.exists()
+    if created:
         cfg, notes = config_mod.default_config(brain.parent, scopes)
         messages += notes
-        config_mod.save_file(cfg_path, cfg, with_optional=True)
 
     conn = db.open_brain_db(brain)
     ctx = Ctx(root=root, brain=brain, branch=gitutil.current_branch(root), config=cfg, conn=conn)
-    if "languages" not in cfg.raw.get("project", {}):
-        # A config from before sprint 5: also give it the exclude patterns added since.
-        exclude = tuple(dict.fromkeys([*cfg.exclude, *config_mod.DEFAULT_EXCLUDE]))
-        ctx.config = cfg = dataclasses.replace(cfg, exclude=exclude)
-        languages, notes = detect_languages(ctx)
-        cfg = dataclasses.replace(cfg, languages=languages)
-        config_mod.save_file(cfg_path, cfg)
-        ctx.config = config_mod.load_file(cfg_path)
-        messages += notes
+    cfg, changed, notes = _settle_languages(ctx, cfg, created)
+    messages += notes
+    if created:
+        # written once, with the optional sections as comments
+        config_mod.save_file(cfg_path, cfg, with_optional=True)
+    elif changed:
+        _update_project(cfg_path, cfg, changed)
+    ctx.config = config_mod.load_file(cfg_path)
     stages: dict[str, float] = {}
 
     t0 = time.perf_counter()

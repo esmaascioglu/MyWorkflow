@@ -17,6 +17,7 @@ from esworkflow import db, gitutil, globs
 from esworkflow.graph.lang import (
     HOOK_PARSE_LIMIT_MS,
     INDEX_PARSE_LIMIT_MS,
+    PARSER_UNAVAILABLE,
     REGISTRY,
     assign_module_ids,
     enabled_language_for,
@@ -116,10 +117,7 @@ def _walk(ctx, wanted: set[str]) -> list[str]:
             rel_dir = "" if rel_dir == "." else rel_dir + "/"
             keep = []
             for name in dirnames:
-                if name in (".git", ".es"):
-                    continue
-                probe = f"{rel_dir}{name}/__probe__.py"
-                if globs.match_any(probe, ctx.config.exclude):
+                if name in (".git", ".es") or _folder_excluded(f"{rel_dir}{name}", ctx):
                     continue
                 keep.append(name)
             dirnames[:] = sorted(keep)
@@ -127,6 +125,21 @@ def _walk(ctx, wanted: set[str]) -> list[str]:
                 if extension_of(name) in wanted:
                     found.add(rel_dir + name)
     return sorted(found)
+
+
+# Made-up names under a folder. Control characters appear in no pattern, so a pattern matches
+# these only through wildcards that cover every file of the folder (`**/node_modules/**`,
+# `legacy/*`), never through an extension or a name (`**/legacy/*.py`, `**/*.d.ts`).
+_FOLDER_PROBES = ("\x01", "\x01\x02/\x03\x04\x05\x06\x07\x08.\x0e\x0f")
+
+
+def _folder_excluded(rel_dir: str, ctx) -> bool:
+    """True when the exclude patterns leave out every file under the folder, so the walk
+    need not enter it. Only saves time: every file is still checked on its own."""
+    return any(
+        all(globs.match(f"{rel_dir}/{probe}", pattern) for probe in _FOLDER_PROBES)
+        for pattern in ctx.config.exclude
+    )
 
 
 def _enabled(ctx):
@@ -356,8 +369,19 @@ class _Run:
         return {
             p
             for p, mid in self.ids.items()
-            if not _is_python(p) and p in current and current[p] != mid
+            if not _is_python(p)
+            and p in current
+            and current[p] != mid
+            and in_scope(self.ctx, p)  # disabled or without parser: it leaves at the next walk
         }
+
+    def _retry_later(self, pf: ParsedFile) -> bool:
+        """A parse that stopped at the hook's short time limit, or found no parser, says
+        nothing about the file: keep no hash, so a later run with more time parses it."""
+        error = pf.error or ""
+        if error.startswith(PARSER_UNAVAILABLE):
+            return True
+        return error.startswith("ParseTimeout:") and self.limit_ms < INDEX_PARSE_LIMIT_MS
 
     def run(self, candidates: list[str], deleted: list[str]) -> IndexReport:
         start = time.perf_counter()
@@ -410,6 +434,8 @@ class _Run:
         for rel_path, digest in to_parse:
             pf = self._parsed_cache[rel_path]
             report.files_parsed += 1
+            if self._retry_later(pf):
+                digest = ""  # matches no file: the next run parses it again
             conn.execute(
                 "INSERT INTO files(path, branch, content_hash, error, indexed_at, language) "
                 "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(path, branch) DO UPDATE SET "
@@ -745,6 +771,10 @@ def index_files(ctx, rel_paths: list[str], *, session_id: str | None = None) -> 
     candidates, deleted = [], []
     for rel_path in dict.fromkeys(rel_paths):
         if not in_scope(ctx, rel_path):
+            # Out of scope now (excluded, language disabled, parser missing): if it was
+            # indexed before, its nodes leave the graph. `run` ignores paths never stored.
+            if language_for(rel_path) is not None:
+                deleted.append(rel_path)
             continue
         if (ctx.root / rel_path).is_file():
             candidates.append(rel_path)
@@ -770,7 +800,7 @@ def sync_with_git(ctx) -> IndexReport:
             differing.append(rel_path)
     present = set(files)
     gone = [p for p in stored if p not in present]
-    report = index_files(ctx, differing + gone)
+    report = _Run(ctx, "incremental", None).run(differing, gone)
     report.files_seen = len(files)
     report.cache_hits = len(files) - len(differing)
     _record_skipped(ctx, report, found)

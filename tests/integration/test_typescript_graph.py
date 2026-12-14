@@ -139,3 +139,16 @@ def test_polyglot_brain_keeps_python_and_typescript_apart(polyglot_brain):
     for r in db.execute("SELECT source, target, type FROM edges WHERE valid_to IS NULL"):
         if r["source"] in family and r["target"] in family:
             assert family[r["source"]] == family[r["target"]], tuple(r)
+
+
+def test_a_lone_carriage_return_does_not_shift_lines():
+    """tree-sitter counts rows by \\n only, so a stray \\r must not start a line (review)."""
+    from esworkflow.graph.lang import REGISTRY
+
+    source = b"let s = 1;\rlet t = 2;\nfunction a() {\r  return 1;\n}\nfunction b() {}\r\n"
+    pf = REGISTRY["typescript"].parse(source, "x.ts", "x")
+    assert pf.error is None
+    nodes = {n.id: n for n in pf.nodes}
+    assert (nodes["x.a"].start_line, nodes["x.a"].end_line) == (2, 3)
+    assert nodes["x.a"].text == "function a() {\r  return 1;\n}\n"
+    assert (nodes["x.b"].start_line, nodes["x.b"].text) == (4, "function b() {}\r\n")

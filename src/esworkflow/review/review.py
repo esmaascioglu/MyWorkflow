@@ -84,9 +84,14 @@ def mentions(text: str, test_id: str) -> bool:
 def pytest_target(ctx, node_id: str, pythons: dict[str, str] | None = None) -> dict | None:
     """{"id": "<repo path>::<Class>::<test>", "cwd": <source root>, "command": ...}.
     `pythons` caches `project_python` per folder for one review."""
+    from esworkflow.graph.lang import language_for
+
     info = query.node(ctx, node_id)
     if info is None:
         return None
+    language = language_for(info["path"] or "")
+    if language is None or language.name != "python":
+        return None  # pytest runs Python tests only; other languages have no runner here
     module = ctx.conn.execute(
         "SELECT nv.node_id FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
         "WHERE nv.branch = ? AND nv.path = ? AND nv.valid_to IS NULL AND n.kind = 'module'",

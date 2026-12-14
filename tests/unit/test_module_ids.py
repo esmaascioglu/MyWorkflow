@@ -185,3 +185,28 @@ def test_each_family_sees_only_its_own_ids(toy_ts):
     py_file = ParsedFile("app/run.py", "run", [], [], None)
     resolve_full([pf], known, lookup_module=lambda mod: py_file)
     assert seen == {"known": {"web.app": "module"}, "lookup": None}
+
+
+def test_non_python_ids_never_overlap_each_other():
+    """`src/models.ts` defines `User` (`src.models.User`); `src/models/User.ts` would have the
+    same id as that node, so it gets the suffix (review of step 4)."""
+    ids = lang.assign_module_ids(
+        {
+            "src/models.ts": "src.models",
+            "src/models/User.ts": "src.models.User",
+            "src/money.ts": "src.money",
+            "src/money/format.ts": "src.money.format",
+            "src/money/format/deep.js": "src.money.format.deep",
+            "src/cart/cart.ts": "src.cart.cart",
+            "src/cart/index.ts": "src.cart.index",
+        }
+    )
+    assert ids["src/models.ts"] == "src.models"
+    assert ids["src/models/User.ts"] == "src.models.User~ts"
+    assert ids["src/money/format.ts"] == "src.money.format~ts"
+    assert ids["src/money/format/deep.js"] == "src.money.format.deep~js"
+    assert ids["src/cart/cart.ts"] == "src.cart.cart"  # siblings do not overlap
+    assert ids["src/cart/index.ts"] == "src.cart.index"
+    # a module that sorts later but is a prefix of an earlier one is suffixed instead
+    later = lang.assign_module_ids({"a/b/c.ts": "a.b.c", "a/b.js": "a.b"})
+    assert later == {"a/b/c.ts": "a.b.c", "a/b.js": "a.b~js"}

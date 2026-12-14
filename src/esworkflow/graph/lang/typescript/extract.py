@@ -17,15 +17,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from esworkflow.graph.lang import treesitter
+from esworkflow.graph.lang import PARSER_UNAVAILABLE, treesitter
 from esworkflow.graph.model import Node, ParsedFile, content_hash
 
 FOLDER = "typescript"  # graph/lang/typescript/queries/
-_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$")
+_LINE = re.compile(r"[^\n]*\n|[^\n]+$")
 
 
 def split_lines(text: str) -> list[str]:
-    """Lines with their endings, split on \\n, \\r\\n and \\r (as tree-sitter counts rows)."""
+    """Lines with their endings, split on \\n only: tree-sitter counts rows by \\n, so a
+    lone \\r stays inside its line (and \\r\\n ends one line)."""
     return _LINE.findall(text)
 
 
@@ -315,6 +316,9 @@ def parse_file(
         tree = treesitter.parse(grammar, data, limit_ms)
     except treesitter.ParseTimeout as exc:
         return ParsedFile(rel_path, module_id, [], [], str(exc), language=language)
+    except treesitter.GrammarUnavailable as exc:  # the extra was removed after indexing
+        error = f"{PARSER_UNAVAILABLE} {exc}"
+        return ParsedFile(rel_path, module_id, [], [], error, language=language)
     root = tree.root_node
     if root.has_error:
         error = f"SyntaxError: line {_first_error_line(root)}"

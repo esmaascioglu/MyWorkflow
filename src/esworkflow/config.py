@@ -79,6 +79,9 @@ DEFAULT_EXCLUDE = (
     "**/.es/**",
     "**/*.d.ts",  # TypeScript declaration files: types only, no code (sprint 5)
 )
+# Default patterns added after sprint 4. `es init` adds these, and only these, to a config
+# written before sprint 5, so a pattern the developer removed on purpose stays removed.
+ADDED_EXCLUDE = ("**/*.d.ts",)
 
 
 @dataclass(frozen=True)
@@ -245,15 +248,36 @@ def save_file(path: Path, config: Config, *, with_optional: bool = False) -> Non
     os.replace(tmp, path)
 
 
-def set_value(path: Path, table: str, key: str, value: str) -> None:
-    """Set `key = "value"` in `[table]` by editing the text, so comments and layout survive.
-    Adds the table at the end when it is missing. The result must parse."""
+def _toml_value(value: str | list[str] | tuple[str, ...]) -> str:
+    """A TOML string or array of strings (JSON string syntax is valid TOML)."""
     import json
+
+    if isinstance(value, str):
+        return json.dumps(value)
+    return "[" + ", ".join(json.dumps(str(v)) for v in value) + "]"
+
+
+def _value_end(lines: list[str], hit: int, end: int) -> int:
+    """Index of the last line of the value that starts at `lines[hit]` (an array may span
+    lines): the first line that completes a document holding this key alone."""
+    for last in range(hit, end):
+        try:
+            tomllib.loads("\n".join(lines[hit : last + 1]))
+        except tomllib.TOMLDecodeError:
+            continue
+        return last
+    raise ValueError(f"cannot find the end of the value at line {hit + 1}")
+
+
+def set_value(path: Path, table: str, key: str, value: str | list[str] | tuple[str, ...]) -> None:
+    """Set `key = value` (a string or a list of strings) in `[table]` by editing the text, so
+    comments and layout survive. Replaces a value that spans several lines whole. Adds the
+    table at the end when it is missing. The result must parse."""
     import os
     import re
 
     text = path.read_text(encoding="utf-8")
-    line = f"{key} = {json.dumps(value)}"
+    line = f"{key} = {_toml_value(value)}"
     lines = text.splitlines()
     header = re.compile(r"^\s*\[([^\[\]]+)\]\s*(#.*)?$")
     start = next(
@@ -273,7 +297,7 @@ def set_value(path: Path, table: str, key: str, value: str) -> None:
         if hit is None:
             lines.insert(start + 1, line)
         else:
-            lines[hit] = line
+            lines[hit : _value_end(lines, hit, end) + 1] = [line]
     new = "\n".join(lines) + "\n"
     tomllib.loads(new)
     tmp = path.with_name(path.name + ".tmp")

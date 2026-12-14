@@ -131,6 +131,9 @@ def family_of(language_name: str) -> str:
 # Among non-Python files with one module id, the first in this order keeps it (then path order).
 COLLISION_ORDER = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 
+# Start of `ParsedFile.error` when the file's parser could not be loaded (the extra is missing).
+PARSER_UNAVAILABLE = "ParserUnavailable:"
+
 
 def _is_python(rel_path: str) -> bool:
     language = language_for(rel_path)
@@ -143,39 +146,42 @@ def _collision_rank(rel_path: str) -> tuple[int, str]:
     return rank, rel_path
 
 
+def _prefixes(mid: str) -> list[str]:
+    """`a.b.c` -> `a`, `a.b`, `a.b.c`."""
+    parts = mid.split(".")
+    return [".".join(parts[:i]) for i in range(1, len(parts) + 1)]
+
+
 def assign_module_ids(base_ids: Mapping[str, str]) -> dict[str, str]:
     """Final module ids from each file's own id (`path -> base id`), so that ids of different
     files never collide.
 
     Python ids never change. A non-Python module keeps its base id unless that id is taken:
-    a Python module has it, or it overlaps the dotted namespace of a Python module (one is a
-    dotted prefix of the other, so a child id of one could equal an id of the other), or a
-    non-Python file earlier in `COLLISION_ORDER` and path order already has it. A taken id gets
-    `~<extension>` (`report~ts`, `src.money~js`), then `~<extension>2`, `3`, ... if that is
-    taken too. Children inherit the module id, so the dotted-prefix rule still holds.
+    it equals or overlaps the dotted namespace of a Python module, or of a non-Python module
+    earlier in `COLLISION_ORDER` and path order. Overlap means one id is a dotted prefix of the
+    other (`src.models` and `src.models.User`), so a child id of one could equal the other's
+    id. A taken id gets `~<extension>` on its last segment (`report~ts`, `src.money~js`), then
+    `~<extension>2`, `3`, ... Node names never contain `~`, so a suffixed id equals no child
+    id, and its children inherit it, so the dotted-prefix rule still holds.
     """
     out = {path: mid for path, mid in base_ids.items() if _is_python(path)}
-    python_ids = set(out.values())
-    python_prefixes: set[str] = set()
-    for mid in python_ids:
-        parts = mid.split(".")
-        python_prefixes.update(".".join(parts[:i]) for i in range(1, len(parts) + 1))
+    ids = set(out.values())  # every id given so far
+    prefixes = {p for mid in ids for p in _prefixes(mid)}  # ...and all their dotted prefixes
 
-    def overlaps_python(mid: str) -> bool:
-        if mid in python_prefixes:  # equal to a Python id, or a dotted prefix of one
-            return True
-        parts = mid.split(".")
-        return any(".".join(parts[:i]) in python_ids for i in range(1, len(parts)))
+    def overlaps(mid: str) -> bool:
+        # equal to a given id or a dotted prefix of one, or one of them is a prefix of `mid`
+        return mid in prefixes or any(p in ids for p in _prefixes(mid)[:-1])
 
-    taken: set[str] = set()
     for path in sorted((p for p in base_ids if p not in out), key=_collision_rank):
         base = mid = base_ids[path]
-        if base in taken or overlaps_python(base):
+        if overlaps(base):
             ext = extension_of(path).lstrip(".") or "x"
             mid, n = f"{base}~{ext}", 2
-            while mid in taken:
+            # The suffix settles the prefix side; only an equal or longer id can still clash.
+            while mid in prefixes:
                 mid, n = f"{base}~{ext}{n}", n + 1
-        taken.add(mid)
+        ids.add(mid)
+        prefixes.update(_prefixes(mid))
         out[path] = mid
     return out
 

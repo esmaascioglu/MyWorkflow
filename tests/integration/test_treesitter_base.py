@@ -116,3 +116,51 @@ def test_broken_query_file_fails_open(polyglot_brain, monkeypatch, tmp_path):
     assert row["error"].startswith("QueryError")
     log = (polyglot_brain.repo / ".es" / "logs" / "hook-errors.log").read_text()
     assert "QueryError" in log
+
+
+def test_a_hook_timeout_is_parsed_again_by_the_next_index(polyglot_brain, monkeypatch):
+    """A parse stopped at the hook's short limit says nothing about the file: the next run
+    without a session parses it with the full limit (review of step 5)."""
+    from esworkflow.graph.index import full_index, index_files, sync_with_git
+
+    path = polyglot_brain.repo / "apps/polyglot/report.ts"
+    path.write_text(path.read_text() + "export function later() { return 2; }\n")
+    real = treesitter.parse
+
+    def slow_in_hooks(grammar, data, limit_ms):
+        if limit_ms == 150:
+            raise treesitter.ParseTimeout(limit_ms)
+        return real(grammar, data, limit_ms)
+
+    monkeypatch.setattr(treesitter, "parse", slow_in_hooks)
+    hook = index_files(polyglot_brain.ctx, ["apps/polyglot/report.ts"], session_id="s-1")
+    assert hook.errors == {"apps/polyglot/report.ts": "ParseTimeout: 150 ms"}
+    synced = sync_with_git(polyglot_brain.ctx)
+    assert synced.errors == {} and "report~ts.later" in synced.added
+    assert full_index(polyglot_brain.ctx).files_parsed == 0  # now it is cached
+
+
+def test_a_full_index_timeout_is_cached(polyglot_brain, monkeypatch):
+    from esworkflow.graph.index import index_files
+
+    path = polyglot_brain.repo / "apps/polyglot/report.ts"
+    path.write_text(path.read_text() + "// edited\n")
+    monkeypatch.setattr("esworkflow.graph.index.INDEX_PARSE_LIMIT_MS", 1)
+    monkeypatch.setattr(
+        treesitter,
+        "parse",
+        lambda g, d, limit_ms: (_ for _ in ()).throw(treesitter.ParseTimeout(1)),
+    )
+    assert index_files(polyglot_brain.ctx, ["apps/polyglot/report.ts"]).files_parsed == 1
+    assert index_files(polyglot_brain.ctx, ["apps/polyglot/report.ts"]).files_parsed == 0
+
+
+def test_a_missing_grammar_is_the_file_error_not_a_crash(monkeypatch):
+    from esworkflow.graph.lang import PARSER_UNAVAILABLE
+
+    def missing(grammar, data, limit_ms):
+        raise treesitter.GrammarUnavailable(f"{grammar}: not installed")
+
+    monkeypatch.setattr(treesitter, "parse", missing)
+    pf = REGISTRY["typescript"].parse(b"export const a = 1;\n", "a.ts", "a")
+    assert pf.error.startswith(PARSER_UNAVAILABLE) and pf.nodes == []
