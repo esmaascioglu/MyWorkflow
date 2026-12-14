@@ -44,13 +44,13 @@ def _lines(text: str, prefix: str) -> list[str]:
 # ---- step 6: definitions --------------------------------------------------------------------
 
 
-def test_every_expected_node_and_no_other(shop_web_brain):
-    expected = _lines(EXPECTED.read_text(encoding="utf-8"), "node ")
-    actual = _lines(snapshot_text(shop_web_brain.ctx), "node ")
-    assert actual == expected, (
-        f"missing: {sorted(set(expected) - set(actual))}\n"
-        f"extra: {sorted(set(actual) - set(expected))}"
-    )
+def test_graph_equals_the_hand_written_file(shop_web_brain):
+    """Every expected node and edge, and no other: zero wrong and zero missing edges."""
+    expected = EXPECTED.read_text(encoding="utf-8").splitlines()
+    actual = snapshot_text(shop_web_brain.ctx).splitlines()
+    missing = sorted(set(expected) - set(actual))
+    extra = sorted(set(actual) - set(expected))
+    assert actual == expected, f"missing: {missing}\nextra: {extra}"
 
 
 def test_docs_are_the_first_jsdoc_line(shop_web_brain):
@@ -152,3 +152,120 @@ def test_a_lone_carriage_return_does_not_shift_lines():
     assert (nodes["x.a"].start_line, nodes["x.a"].end_line) == (2, 3)
     assert nodes["x.a"].text == "function a() {\r  return 1;\n}\n"
     assert (nodes["x.b"].start_line, nodes["x.b"].text) == (4, "function b() {}\r\n")
+
+
+# ---- step 7: the resolver ------------------------------------------------------------------
+
+
+def _edges(brain, source: str, edge_type: str = "calls") -> list[str]:
+    return sorted(
+        r["target"]
+        for r in brain.db.execute(
+            "SELECT target FROM edges WHERE valid_to IS NULL AND source = ? AND type = ?",
+            (source, edge_type),
+        )
+    )
+
+
+def test_the_listed_cases_are_linked(shop_web_brain):
+    b = shop_web_brain
+    # .js specifier -> .ts file
+    assert "src.cart.total" in _edges(b, "src.api.offers", "imports")
+    assert "src.cart.total.cartTotal" in _edges(b, "src.api.offers.bestOffer")
+    # re-export chain: src/index.ts -> export * -> src/cart/index.ts -> export { Cart } from
+    assert "src.cart.cart.Cart" in _edges(b, "tests.__tests__.money_spec")
+    # export { formatPrice as price } from './money'
+    assert _edges(b, "tests.__tests__.money_spec").count("src.money.formatPrice") == 2
+    # this.add(), super.reset(), this.#log()
+    assert "src.cart.cart.Cart.add" in _edges(b, "src.cart.cart.Cart.total")
+    assert "src.cart.base.BaseCart.reset" in _edges(b, "src.cart.cart.Cart.total")
+    assert "src.cart.cart.Cart.#log" in _edges(b, "src.cart.cart.Cart.add")
+    # the inst call: const cart = new Cart(); cart.add(...)
+    assert "src.cart.cart.Cart.add" in _edges(b, "src.api.offers.bestOffer")
+    # JSX components, in TSX and in JSX
+    assert _edges(b, "src.ui.CartView.CartView") == ["src.ui.Badge.Badge"]
+    assert "src.ui.CartView.CartView" in _edges(b, "tests.__tests__.money_spec")
+    # CommonJS destructuring: const { formatPrice } = require('../money')
+    assert _edges(b, "src.api.client.fetchOffer") == ["src.money.formatPrice"]
+    # extends and implements
+    assert _edges(b, "src.cart.cart.Cart", "inherits") == ["src.cart.base.BaseCart"]
+    assert _edges(b, "src.cart.cart.Cart", "references") == ["src.cart.total.Priced"]
+
+
+def test_what_is_not_linked(shop_web_brain):
+    b = shop_web_brain
+    # `label` is provided by two `export *` sources of src/cart/index.ts: ambiguous
+    assert "unresolved:label" in _edges(b, "src.api.offers.bestOffer")
+    # an alias import stays unresolved until path aliases are followed (step 8)
+    assert "unresolved:@shop/cart" in _edges(b, "src.ui.CartView", "imports")
+    # packages and globals are externals, never internal guesses
+    assert "npm:vitest.describe" in _edges(b, "tests.cart_test")
+    assert _edges(b, "src.cart.cart.Cart.#log") == ["js:console.log"]
+    kinds = dict(b.db.execute("SELECT id, kind FROM nodes WHERE external = 1"))
+    assert kinds["npm:vitest"] == "module" and kinds["npm:vitest.describe"] == "function"
+    langs = dict(b.db.execute("SELECT id, language FROM nodes WHERE external = 1"))
+    assert langs["npm:vitest"] == "typescript"
+    # `import type` gives no edge
+    assert _edges(b, "src.cart.cart", "imports") == ["src.cart.base", "src.cart.total"]
+
+
+def test_an_edit_re_resolves_the_importers(shop_web_brain):
+    """Renaming an export breaks the importer's edge; restoring it brings the edge back."""
+    from esworkflow.graph.index import index_files
+
+    b = shop_web_brain
+    path = b.repo / "apps/shop-web/src/cart/total.ts"
+    original = path.read_text()
+    path.write_text(original.replace("export const cartTotal", "export const sumTotal"))
+    index_files(b.ctx, ["apps/shop-web/src/cart/total.ts"])
+    assert "src.cart.total.cartTotal" not in _edges(b, "src.api.offers.bestOffer")
+    assert "unresolved:cartTotal" in _edges(b, "src.api.offers.bestOffer")
+    path.write_text(original)
+    index_files(b.ctx, ["apps/shop-web/src/cart/total.ts"])
+    assert "src.cart.total.cartTotal" in _edges(b, "src.api.offers.bestOffer")
+
+
+def test_language_stats(shop_web_brain):
+    from esworkflow.graph.index import language_stats
+
+    stats = language_stats(shop_web_brain.ctx)
+    assert set(stats) == {"typescript", "javascript"}
+    assert stats["javascript"]["files"] == 4 and stats["typescript"]["files"] == 9
+    ts = stats["typescript"]
+    assert ts["internal"] + ts["external"] + ts["unresolved"] > 0
+
+
+def test_resolution_rule_one_order():
+    from esworkflow.graph.lang.typescript.resolve import candidate_paths, relative_base
+
+    assert relative_base("src/api/client.js", "../money") == "src/money"
+    assert relative_base("a.ts", "../outside") is None
+    assert candidate_paths("src/cart/total.js")[:3] == [
+        "src/cart/total.js",
+        "src/cart/total.ts",
+        "src/cart/total.tsx",
+    ]
+    paths = candidate_paths("src/money")
+    assert paths[:2] == ["src/money.ts", "src/money.mts"]
+    assert paths[-1] == "src/money/index.cjs"
+
+
+def test_tsconfig_jsonc_and_patterns(tmp_path):
+    from esworkflow.graph.lang.typescript.tsconfig import Configs, strip_jsonc
+
+    text = '{\n // c\n "a": "x // not a comment", /* b */ "l": [1, 2,],\n}'
+    import json
+
+    assert json.loads(strip_jsonc(text)) == {"a": "x // not a comment", "l": [1, 2]}
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web/tsconfig.json").write_text(
+        '{"extends": "./base.json", "compilerOptions": {"baseUrl": ".", '
+        '"paths": {"@x/*": ["src/*", "lib/*"], "@x/core": ["core/index"], "y": ["y/main"]}}}'
+    )
+    configs = Configs(tmp_path, ("web",))
+    assert configs.aliases("web/src/a.ts", "@x/cart") == ["web/src/cart", "web/lib/cart"]
+    assert configs.aliases("web/src/a.ts", "@x/core") == ["web/core/index"]
+    assert configs.aliases("web/src/a.ts", "react") is None
+    assert configs.aliases("web/src/a.ts", "./y") is None
+    assert configs.governing("web/src/deep/a.ts").extends
+    assert Configs(tmp_path, ("web",), follow=False).aliases("web/a.ts", "y") == []

@@ -233,9 +233,12 @@ def _drop_foreign_externals(part, known, family: str) -> None:
         del part.external[node_id]
 
 
-def resolve_full(parsed: list[ParsedFile], known, *, lookup_module=None) -> FamilyResolution:
+def resolve_full(
+    parsed: list[ParsedFile], known, *, lookup_module=None, **options
+) -> FamilyResolution:
     """Resolve each language family with its own resolver and merge the results. A resolver
-    sees only the ids and the files of its own family, so no edge joins two families."""
+    sees only the ids and the files of its own family, so no edge joins two families. `options`
+    go to every resolver (`module_paths`, `aliases`); each takes what it needs."""
     out = FamilyResolution(edges=[])
     for family, files in group_by_family(parsed).items():
         lookup = None
@@ -245,7 +248,9 @@ def resolve_full(parsed: list[ParsedFile], known, *, lookup_module=None) -> Fami
                 pf = lookup_module(mod_id)
                 return pf if pf is not None and family_of(pf.language) == _family else None
 
-        part = family_resolver(family)(files, _known_for(known, family), lookup_module=lookup)
+        part = family_resolver(family)(
+            files, _known_for(known, family), lookup_module=lookup, **options
+        )
         _drop_foreign_externals(part, known, family)
         out.edges.extend(part.edges)
         out.external.update(part.external)
@@ -307,8 +312,17 @@ class _Run:
         self._parsed_cache: dict[str, ParsedFile | None] = {}
         self._module_paths: dict[str, str] | None = None
         self.ids: dict[str, str] | None = None  # module ids, when non-Python files take part
+        self._configs = None
         # hooks (a session) parse one file within the hook budget; other runs get more time
         self.limit_ms = HOOK_PARSE_LIMIT_MS if session_id else INDEX_PARSE_LIMIT_MS
+
+    def configs(self):
+        """The tsconfig.json files of this run, read when a TypeScript import first asks."""
+        if self._configs is None:
+            from esworkflow.graph.lang.typescript.tsconfig import Configs
+
+            self._configs = Configs(self.ctx.root, tuple(self.ctx.config.scope), follow=False)
+        return self._configs
 
     def snapshot(self) -> int:
         if self.snapshot_id is None:
@@ -484,7 +498,13 @@ class _Run:
             if pf is not None and pf.error is None:
                 to_resolve.append(pf)
 
-        resolution = resolve_full(to_resolve, kinds, lookup_module=self.lookup_module)
+        resolution = resolve_full(
+            to_resolve,
+            kinds,
+            lookup_module=self.lookup_module,
+            module_paths=lambda: _current_module_ids(ctx),
+            aliases=self.configs().aliases,
+        )
         for node_id, kind in resolution.external.items():
             conn.execute(
                 "INSERT INTO nodes(id, kind, external, language) VALUES (?, ?, 1, ?) "
@@ -749,6 +769,42 @@ def skipped_files(ctx) -> dict[str, int]:
     except ValueError:
         return {}
     return {str(k): int(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def language_stats(ctx) -> dict[str, dict]:
+    """Per language of the branch: files, current nodes, edges (by the language of their source)
+    and the call targets that are internal, external and unresolved."""
+    conn, branch = ctx.conn, ctx.branch
+    stats: dict[str, dict] = {}
+
+    def entry(language: str) -> dict:
+        return stats.setdefault(
+            language or "?",
+            {"files": 0, "nodes": 0, "edges": 0, "internal": 0, "external": 0, "unresolved": 0},
+        )
+
+    for r in conn.execute(
+        "SELECT language, count(*) AS n FROM files WHERE branch = ? GROUP BY language", (branch,)
+    ):
+        entry(r["language"])["files"] = r["n"]
+    for r in conn.execute(
+        "SELECT n.language, count(*) AS n FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
+        "WHERE nv.branch = ? AND nv.valid_to IS NULL GROUP BY n.language",
+        (branch,),
+    ):
+        entry(r["language"])["nodes"] = r["n"]
+    for r in conn.execute(
+        "SELECT ns.language, e.type, CASE WHEN nt.kind = 'unresolved' THEN 'unresolved' "
+        "WHEN nt.external = 1 THEN 'external' ELSE 'internal' END AS target, count(*) AS n "
+        "FROM edges e JOIN nodes ns ON ns.id = e.source JOIN nodes nt ON nt.id = e.target "
+        "WHERE e.branch = ? AND e.valid_to IS NULL GROUP BY 1, 2, 3",
+        (branch,),
+    ):
+        item = entry(r["language"])
+        item["edges"] += r["n"]
+        if r["type"] == "calls":
+            item[r["target"]] += r["n"]
+    return {k: v for k, v in stats.items() if k != "?"}
 
 
 def full_index(ctx, *, session_id: str | None = None) -> IndexReport:

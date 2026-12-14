@@ -1,3 +1,84 @@
+edge calls src.api.client.fetchOffer -> src.money.formatPrice
+edge calls src.api.offers.bestOffer -> src.cart.cart.Cart
+edge calls src.api.offers.bestOffer -> src.cart.cart.Cart.add
+edge calls src.api.offers.bestOffer -> src.cart.total.cartTotal
+edge calls src.api.offers.bestOffer -> unresolved:label
+edge calls src.cart.cart.Cart.#log -> js:console.log
+edge calls src.cart.cart.Cart.add -> src.cart.cart.Cart.#log
+edge calls src.cart.cart.Cart.add -> unresolved:this.items.push
+edge calls src.cart.cart.Cart.handle -> src.cart.cart.Cart.add
+edge calls src.cart.cart.Cart.total -> src.cart.base.BaseCart.reset
+edge calls src.cart.cart.Cart.total -> src.cart.cart.Cart.add
+edge calls src.cart.cart.Cart.total -> src.cart.total.cartTotal
+edge calls src.cart.total.cartTotal -> unresolved:items.reduce
+edge calls src.money.Money.format -> src.money.formatPrice
+edge calls src.money.formatPrice -> unresolved:(cents / 100).toFixed
+edge calls src.money~js.Money.format -> src.money~js.formatPrice
+edge calls src.money~js.formatPrice -> unresolved:(cents / 100).toFixed
+edge calls src.ui.CartView.CartView -> src.ui.Badge.Badge
+edge calls tests.__tests__.money_spec -> npm:@testing-library/react.render
+edge calls tests.__tests__.money_spec -> src.cart.cart.Cart
+edge calls tests.__tests__.money_spec -> src.money.formatPrice
+edge calls tests.__tests__.money_spec -> src.money.formatPrice
+edge calls tests.__tests__.money_spec -> src.ui.CartView.CartView
+edge calls tests.__tests__.money_spec -> unresolved:expect
+edge calls tests.__tests__.money_spec -> unresolved:expect
+edge calls tests.__tests__.money_spec -> unresolved:expect(formatPrice(250)).toBe
+edge calls tests.__tests__.money_spec -> unresolved:expect(price(100)).toBe
+edge calls tests.__tests__.money_spec -> unresolved:test
+edge calls tests.cart_test -> npm:vitest.describe
+edge calls tests.cart_test -> npm:vitest.expect
+edge calls tests.cart_test -> npm:vitest.it
+edge calls tests.cart_test -> unresolved:Cart
+edge calls tests.cart_test -> unresolved:cart.add
+edge calls tests.cart_test -> unresolved:expect(cart.size).toBe
+edge contains src.api.client -> src.api.client.fetchOffer
+edge contains src.api.offers -> src.api.offers.bestOffer
+edge contains src.cart.base -> src.cart.base.BaseCart
+edge contains src.cart.base -> src.cart.base.label
+edge contains src.cart.base.BaseCart -> src.cart.base.BaseCart.reset
+edge contains src.cart.cart -> src.cart.cart.Cart
+edge contains src.cart.cart.Cart -> src.cart.cart.Cart.#log
+edge contains src.cart.cart.Cart -> src.cart.cart.Cart.add
+edge contains src.cart.cart.Cart -> src.cart.cart.Cart.handle
+edge contains src.cart.cart.Cart -> src.cart.cart.Cart.size
+edge contains src.cart.cart.Cart -> src.cart.cart.Cart.total
+edge contains src.cart.total -> src.cart.total.Currency
+edge contains src.cart.total -> src.cart.total.Priced
+edge contains src.cart.total -> src.cart.total.cartTotal
+edge contains src.cart.total -> src.cart.total.label
+edge contains src.cart.total.cartTotal -> src.cart.total.cartTotal.sum
+edge contains src.money -> src.money.Money
+edge contains src.money -> src.money.formatPrice
+edge contains src.money.Money -> src.money.Money.constructor
+edge contains src.money.Money -> src.money.Money.format
+edge contains src.money~js -> src.money~js.Money
+edge contains src.money~js -> src.money~js.formatPrice
+edge contains src.money~js.Money -> src.money~js.Money.constructor
+edge contains src.money~js.Money -> src.money~js.Money.format
+edge contains src.ui.Badge -> src.ui.Badge.Badge
+edge contains src.ui.CartView -> src.ui.CartView.CartView
+edge imports src.api.client -> src.money
+edge imports src.api.offers -> src.cart.cart
+edge imports src.api.offers -> src.cart.index
+edge imports src.api.offers -> src.cart.total
+edge imports src.cart.cart -> src.cart.base
+edge imports src.cart.cart -> src.cart.total
+edge imports src.cart.index -> src.cart.base
+edge imports src.cart.index -> src.cart.cart
+edge imports src.cart.index -> src.cart.total
+edge imports src.index -> src.cart.index
+edge imports src.index -> src.money
+edge imports src.ui.CartView -> src.ui.Badge
+edge imports src.ui.CartView -> unresolved:@shop/cart
+edge imports tests.__tests__.money_spec -> npm:@testing-library/react
+edge imports tests.__tests__.money_spec -> src.index
+edge imports tests.__tests__.money_spec -> src.money
+edge imports tests.__tests__.money_spec -> src.ui.CartView
+edge imports tests.cart_test -> npm:vitest
+edge imports tests.cart_test -> unresolved:@shop/cart/cart
+edge inherits src.cart.cart.Cart -> src.cart.base.BaseCart
+edge references src.cart.cart.Cart -> src.cart.total.Priced
 node src.api.client module apps/shop-web/src/api/client.js:1-10
 node src.api.client.fetchOffer function apps/shop-web/src/api/client.js:5-8 function
 node src.api.offers module apps/shop-web/src/api/offers.mjs:1-10
@@ -35,5 +116,5 @@ node src.ui.Badge module apps/shop-web/src/ui/Badge.jsx:1-4
 node src.ui.Badge.Badge function apps/shop-web/src/ui/Badge.jsx:2-4 function
 node src.ui.CartView module apps/shop-web/src/ui/CartView.tsx:1-14
 node src.ui.CartView.CartView function apps/shop-web/src/ui/CartView.tsx:8-14 function
-node tests.__tests__.money_spec module apps/shop-web/tests/__tests__/money.spec.tsx:1-8
+node tests.__tests__.money_spec module apps/shop-web/tests/__tests__/money.spec.tsx:1-10
 node tests.cart_test module apps/shop-web/tests/cart.test.ts:1-10

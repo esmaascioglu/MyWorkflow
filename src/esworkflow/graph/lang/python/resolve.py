@@ -268,12 +268,14 @@ def resolve_full(
     known_ids: Mapping[str, str] | set[str],
     *,
     lookup_module: ModuleLookup | None = None,
+    **_options,
 ) -> Resolution:
     """Resolve the raw references of `parsed`.
 
     `known_ids` holds every node id of the index after pass 1 (a mapping to the node kind, or a
     plain set when all files are in `parsed`). `lookup_module` returns the parsed file of a module
-    that is not in `parsed`; it is needed for base classes and re-exports in other files.
+    that is not in `parsed`; it is needed for base classes and re-exports in other files. Options
+    for other language families (module paths, path aliases) are ignored.
     """
     resolver = _Resolver(parsed, known_ids, lookup_module)
     edges: list[Edge] = []

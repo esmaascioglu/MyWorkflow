@@ -56,6 +56,12 @@ class _Def:
     name: str
     kind: str
     source_kind: str
+    value: object = None  # the function or class of a `const` or a class property
+
+    @property
+    def body(self):
+        """The function or class itself: its own scope, `this` and `extends` belong to it."""
+        return self.value if self.value is not None else self.tree_node
 
 
 def _first_error_line(root) -> int:
@@ -193,7 +199,7 @@ class _Extractor:
         if label == "field":
             if unwrap(value) is None or unwrap(value).type not in _FUNCTION_VALUES:
                 return None
-            return _Def(node, node, name, "method", "method")
+            return _Def(node, node, name, "method", "method", unwrap(value))
         if label == "variable":
             return self._const(node, name, unwrap(value))
         if label == "default":
@@ -224,15 +230,16 @@ class _Extractor:
         single = len([c for c in declaration.named_children if c.type == "variable_declarator"])
         outer = _with_export(declaration) if single == 1 else declarator
         if value.type == "class":
-            return _Def(declarator, outer, name, "class", "class")
-        return _Def(declarator, outer, name, "function", "arrow")
+            return _Def(declarator, outer, name, "class", "class", value)
+        return _Def(declarator, outer, name, "function", "arrow", value)
 
-    def build_nodes(self, defs: list[_Def]) -> tuple[list[Node], dict[int, str]]:
-        """Nodes with ids from containment (innermost enclosing definition by range)."""
+    def build_nodes(self, defs: list[_Def]) -> tuple[list[Node], list[tuple[_Def, str]]]:
+        """Nodes with ids from containment (innermost enclosing definition by range), and every
+        definition with its node id."""
         defs = sorted(defs, key=lambda d: (d.tree_node.start_byte, -d.tree_node.end_byte))
         nodes: dict[str, Node] = {}
         stack: list[tuple[_Def, str]] = []
-        owner_of: dict[int, str] = {}  # tree node id -> node id
+        placed: list[tuple[_Def, str]] = []
         for d in defs:
             while stack and stack[-1][0].tree_node.end_byte <= d.tree_node.start_byte:
                 stack.pop()
@@ -259,9 +266,9 @@ class _Extractor:
                 self.collisions += 1
                 del nodes[node_id]
             nodes[node_id] = node
-            owner_of[d.tree_node.id] = node_id
+            placed.append((d, node_id))
             stack.append((d, node_id))
-        return list(nodes.values()), owner_of
+        return list(nodes.values()), placed
 
     def module_node(self, root, nodes: list[Node]) -> Node:
         covered: set[int] = set()
@@ -294,15 +301,19 @@ class _Extractor:
         )
 
     def run(self, root) -> ParsedFile:
-        nodes, _owners = self.build_nodes(self.candidates(root))
+        from esworkflow.graph.lang.typescript.references import Collector
+
+        nodes, placed = self.build_nodes(self.candidates(root))
         module = self.module_node(root, nodes)
+        refs = Collector(self, root, placed)
+        refs.run()
         return ParsedFile(
             path=self.path,
             module_id=self.module_id,
             nodes=[module, *nodes],
-            raw_refs=[],
+            raw_refs=refs.refs,
             error=None,
-            bindings={self.module_id: {}},
+            bindings=refs.bindings,
             collisions=self.collisions,
             language=self.language,
         )

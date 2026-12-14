@@ -94,6 +94,25 @@ def print_index_report(report, title: str = "index") -> None:
         click.echo(f"  skipped {n} {language} file(s): the parser is not installed")
 
 
+def print_language_stats(ctx) -> None:
+    """One line per language: files, nodes, edges and where call targets point."""
+    from esworkflow.graph.index import language_stats
+
+    for language, s in sorted(language_stats(ctx).items()):
+        calls = s["internal"] + s["external"] + s["unresolved"]
+        shares = (
+            ", ".join(
+                f"{100 * s[k] / calls:.0f}% {k}" for k in ("internal", "external", "unresolved")
+            )
+            if calls
+            else "no calls"
+        )
+        click.echo(
+            f"  {language}: {s['files']} files, {s['nodes']} nodes, {s['edges']} edges; "
+            f"call targets {shares}"
+        )
+
+
 @click.group(name="es")
 @click.version_option(__version__, prog_name="es", message="%(version)s")
 def cli() -> None:
@@ -141,6 +160,7 @@ def init(scopes: tuple[str, ...], force: bool) -> None:
         f"scope: {', '.join(ctx.config.scope)}  source roots: {', '.join(ctx.config.source_roots)}"
     )
     print_index_report(result.index_report, "graph")
+    print_language_stats(ctx)
     vr = result.vault_report
     click.echo(
         f"vault: {len(vr.written)} notes written, {len(vr.unchanged)} unchanged, "
@@ -266,8 +286,9 @@ def index(rebuild: bool, drop_caches: bool) -> None:
         fail("--drop-caches needs --rebuild")
     ctx = open_brain()
     report, vault_report, chunk_report, _ = refresh(ctx, rebuild=rebuild, drop_caches=drop_caches)
-    ctx.close()
     print_index_report(report)
+    print_language_stats(ctx)
+    ctx.close()
     click.echo(
         f"vault: {len(vault_report.written)} written, "
         f"{len(vault_report.kept_edited)} kept (edited); "
