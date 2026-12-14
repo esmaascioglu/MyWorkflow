@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import os
 import posixpath
+import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1106,6 +1108,54 @@ def _check_configs(ctx, run: _Run, found: Scan) -> None:
     )
 
 
+_REQUIRES = re.compile(r"(>=|~=|==|>)\s*(\d+)\.(\d+)")
+
+
+def required_python(ctx) -> tuple[tuple[int, int], str, str] | None:
+    """The lowest Python the project asks for: `project.requires-python` of the first
+    pyproject.toml at a scope root or the repository root, read as data. Returns
+    ((major, minor), the specifier, the file's repository path)."""
+    import tomllib
+
+    roots = [s.strip("/") for s in ctx.config.scope if s not in (".", "")] + [""]
+    for root in dict.fromkeys(roots):
+        rel = f"{root}/pyproject.toml" if root else "pyproject.toml"
+        try:
+            data = tomllib.loads((ctx.root / rel).read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            continue
+        project = data.get("project")
+        spec = project.get("requires-python") if isinstance(project, dict) else None
+        if not isinstance(spec, str):
+            continue
+        lows = [(int(m[1]), int(m[2])) for m in _REQUIRES.findall(spec)]
+        if lows:
+            return max(lows), spec, rel
+    return None
+
+
+def _check_python_version(ctx, report: IndexReport) -> None:
+    """`ast` reads the syntax of the Python that runs EsWorkflow. When Python files do not
+    parse and the project asks for a newer Python, say so: the fix is a newer interpreter."""
+    failed = ctx.conn.execute(
+        "SELECT count(*) FROM files WHERE branch = ? AND language = 'python' AND error IS NOT NULL",
+        (ctx.branch,),
+    ).fetchone()[0]
+    if not failed:
+        return
+    required = required_python(ctx)
+    running = sys.version_info[:2]
+    if required is None or required[0] <= running:
+        return
+    (major, minor), spec, rel = required
+    report.notes.append(
+        f"{failed} Python file(s) did not parse with Python {running[0]}.{running[1]}, which "
+        f"runs EsWorkflow; the project asks for Python {spec} ({rel}). Install EsWorkflow "
+        f"with Python {major}.{minor} or newer (uv tool install --force --python "
+        f"{major}.{minor} ...) and run es index again"
+    )
+
+
 def full_index(ctx, *, session_id: str | None = None) -> IndexReport:
     seed_branch(ctx)
     found = scan(ctx)
@@ -1116,6 +1166,7 @@ def full_index(ctx, *, session_id: str | None = None) -> IndexReport:
     _check_configs(ctx, run, found)
     report = run.run(files, gone)
     _record_skipped(ctx, report, found)
+    _check_python_version(ctx, report)
     if report.files_parsed:
         ctx.conn.execute("ANALYZE")  # statistics for the query planner (tens of ms)
     return report
@@ -1163,4 +1214,5 @@ def sync_with_git(ctx) -> IndexReport:
     report.files_seen = len(files)
     report.cache_hits = len(files) - len(differing)
     _record_skipped(ctx, report, found)
+    _check_python_version(ctx, report)
     return report

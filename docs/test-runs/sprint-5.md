@@ -164,3 +164,82 @@ devtoolsImpl as unknown as Devtools` was a constant, so every call of `devtools`
 module-level `const a = b` (through `as`, `satisfies`, parentheses and `!`) is now an alias of the
 module's own binding `b`. Fixture: `export const choose = pick as typeof pick` in `src/hooks.ts`,
 called from `tests/cart.test.ts`.
+
+## Run 2 — Sphinx (Python regression, JavaScript count) — 2026-12-14
+
+Clone `~/es-acceptance/sphinx` (`ES_TEST_PROJECT`), commit
+`7b2c103eaa4cabf0ac47224c444cf0cbc7c745e5` (release `v9.2.0`), branch `es-workflow-test`. No
+dependencies installed, test suite not run. Sprint 4 code: tag `v0.1.0` (commit `517b9b3`) in a
+separate worktree and virtual environment. New code: `bd98174` plus the fix below, without the
+extra (a separate environment) and with it (the development environment). Python 3.11 for all
+comparisons.
+
+`git status --porcelain` before: empty. After each step and at the end (after `es purge --yes`):
+empty. The benchmark's test edits (a trailing comment on one line of `sphinx/util/osutil.py`)
+were undone with `git restore` after each run.
+
+### Step 1: sprint 4 against the new code (no extra)
+
+| | `v0.1.0` | New |
+|---|---|---|
+| Files | 775 | 775 |
+| Nodes | 7,985 | 7,985 |
+| Edges | 50,130 (14,583 unresolved) | 50,130 (14,583 unresolved) |
+| Id collisions | 128 | 128 |
+| Syntax errors | 28 | 28 |
+| Graph snapshot (`graph/export.snapshot_text`) | 58,114 lines | identical (`cmp`) |
+
+The `v0.1.0` snapshot was taken by opening a copy of its brain with the new code (the migration
+to schema 8 does not touch graph rows).
+
+### Step 2: with the extra
+
+`es init` added JavaScript on its own ("their parser is installed now"). Python counts unchanged
+(775 files, 7,984 nodes plus the repository node, 50,130 edges; 27% internal, 25% external, 48%
+unresolved call targets). JavaScript: 156 files, 172 nodes, 7,044 edges; call targets 0% internal,
+2% external, 98% unresolved. Almost all JavaScript edges come from the generated Snowball stemmers
+in `sphinx/search/minified-js/` and `sphinx/search/non-minified-js/`, whose calls go through
+locals and parameters (`base.find_among_b(...)`): unresolved by design. No TypeScript files.
+
+### Step 3: Python hook latency
+
+`scripts/bench_hook.py --repo <clone> --file sphinx/util/osutil.py` (an edit inside
+`relative_uri`, 3 callers), 200 calls per run, the two versions interleaved, each with its own
+brain (`v0.1.0` cannot open a schema 8 brain and would fail open; five extra calls with the
+`v0.1.0` brain logged no hook error):
+
+| Event | Run | `v0.1.0` p95 | New p95 |
+|---|---|---|---|
+| pre-edit | 1 | 124.5 ms | 104.7 ms |
+| pre-edit | 2 | 109.4 ms | 112.6 ms |
+| post-edit | 1 | 290.1 ms | 182.3 ms |
+| post-edit | 2 | 306.2 ms | 171.4 ms |
+
+Pre-edit is within 5 ms (run 2: +3.2 ms; run 1: 20 ms faster, the `v0.1.0` run had a 637 ms
+outlier). Post-edit is about 120 ms faster on this repository: the step 11 changes (interface
+hash, edge path index, no edge totals in hooks, one git call). `v0.1.0` misses the 200 ms budget
+on Sphinx post-edit; the new code meets it.
+
+### Problem found and fixed
+
+**Files written for a newer Python.** Sphinx asks for Python `>=3.13` and uses PEP 695 syntax
+(`type X = ...`, `def f[T](...)`). `ast` parses with the syntax of the Python that runs
+EsWorkflow, so on 3.11 the 28 files are syntax errors (3.6% of the Python files; both versions
+alike). EsWorkflow cannot parse newer syntax than its interpreter. The full walks (`es init`,
+`es index`) now add a note when Python files do not parse and the project's
+`project.requires-python` (pyproject.toml, read as data) asks for a newer Python than the running
+one: "28 Python file(s) did not parse with Python 3.11, which runs EsWorkflow; the project asks
+for Python >=3.13 (pyproject.toml). Install EsWorkflow with Python 3.13 or newer ...". Test cases:
+`tests/integration/test_python_version_note.py` (a `pyproject.toml` and a file that does not parse,
+written into the fixture copy). With EsWorkflow on Python 3.13 the same clone has 0 syntax errors,
+9,203 Python nodes and 58,211 Python edges (33% internal call targets).
+
+## Targets (section 8)
+
+| Control | Target | Result |
+|---|---|---|
+| Python unchanged | Same counts and golden snapshot; p95 within 5 ms | Met: identical counts and snapshot on Sphinx; pre-edit +3.2 ms or faster, post-edit faster |
+| Hook budget | TypeScript post-edit p95 under 200 ms | Met: 164.5–167.2 ms on zustand |
+| No wrong edges | At most 2 of 50 | Met: 1 of 50 in the first sample, 0 of 50 after the fixes |
+| Fail open | No hook error blocks the agent | Met: no hook error in either run |
+| Safety | No tracked file changed; nothing written outside the allowed places | Met: `git status --porcelain` equal before and after both runs; the purge removed `.es/` and the exclude line |
