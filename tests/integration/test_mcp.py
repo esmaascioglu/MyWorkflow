@@ -46,6 +46,7 @@ def test_locate_and_card(mcp_env):
         "summary",
         "score",
         "source",
+        "language",  # sprint 5: fields are only added
     }
     card = tools.call("node_card", target=APR)
     assert card["cards"][0]["text"].startswith(f"[node] {APR} (function")

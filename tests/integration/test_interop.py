@@ -143,7 +143,7 @@ def test_i4_sprint4_brain_migrates_and_gives_the_same_answers(sprint4_repo):
     ctx = open_ctx(sprint4_repo)
     try:
         version = ctx.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'")
-        assert version.fetchone()[0] == "6"
+        assert version.fetchone()[0] == "7"
         snapshots = ctx.conn.execute("SELECT count(*) FROM snapshots").fetchone()[0]
         report = sync_with_git(ctx)  # every stored hash still matches: nothing is re-indexed
         assert report.files_parsed == 0 and not report.changed
