@@ -1,0 +1,12 @@
+{
+  "session_id": "codex-ts-1",
+  "transcript_path": null,
+  "cwd": "{repo}",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-model",
+  "turn_id": "turn-ts-1",
+  "permission_mode": "default",
+  "tool_name": "apply_patch",
+  "tool_use_id": "call_ts_1",
+  "tool_input": {"command": "{patch}"}
+}

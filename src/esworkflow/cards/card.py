@@ -70,6 +70,16 @@ def _recent_change(ctx, node_id: str) -> str | None:
     return date or None
 
 
+def kind_label(info: dict) -> str:
+    """`function`; for other languages with the language and the source construct:
+    `class (interface), typescript`. Python cards keep the sprint 4 text."""
+    kind = info["kind"]
+    source_kind = info.get("source_kind")
+    label = f"{kind} ({source_kind})" if source_kind and source_kind != kind else kind
+    language = info.get("language")
+    return f"{label}, {language}" if language and language != "python" else label
+
+
 def build_card(ctx, node_id: str, detail: str = "full") -> Card:
     from esworkflow.memory import mistakes, notes
 
@@ -102,7 +112,7 @@ def build_card(ctx, node_id: str, detail: str = "full") -> Card:
         return True
 
     n_lines = (info["end_line"] or 0) - (info["start_line"] or 0) + 1
-    add(f"[node] {node_id} ({info['kind']}, {n_lines} lines)")
+    add(f"[node] {node_id} ({kind_label(info)}, {n_lines} lines)")
     if flag:
         on = f", set on {flag.node_id}" if flag.node_id != node_id else ""
         if not add(f"flag: {flag.level} ({cut(flag.reason)}{on})"):

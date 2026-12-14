@@ -116,6 +116,15 @@ def pytest_target(ctx, node_id: str, pythons: dict[str, str] | None = None) -> d
     return {"id": "::".join([path, *parts]), "cwd": cwd, "command": command}
 
 
+def test_file_target(ctx, node_id: str) -> dict | None:
+    """A test of a language without a runner here (TypeScript, JavaScript): its file, with no
+    command. The agent runs it with the project's own test runner, if it has one."""
+    info = query.node(ctx, node_id)
+    if info is None or not info.get("path"):
+        return None
+    return {"id": info["path"], "cwd": ".", "command": None, "language": info.get("language")}
+
+
 def review_start(ctx, session) -> dict:
     from esworkflow.vault.sync import sync_vault
 
@@ -181,7 +190,7 @@ def review_start(ctx, session) -> dict:
             if test_id in seen_tests or len(tests) >= MAX_TESTS:
                 continue
             seen_tests.add(test_id)
-            target = pytest_target(ctx, test_id, pythons)
+            target = pytest_target(ctx, test_id, pythons) or test_file_target(ctx, test_id)
             if target:
                 tests.append(target)
 

@@ -1,0 +1,6 @@
+*** Begin Patch
+*** Update File: apps/shop-web/src/cart/base.ts
+@@
+-  return `${count} items`;
++  return `${count} item(s)`;
+*** End Patch

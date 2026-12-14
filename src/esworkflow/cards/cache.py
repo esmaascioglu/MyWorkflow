@@ -10,13 +10,18 @@ from esworkflow.cards.card import Card, build_card
 from esworkflow.timeutil import utc_now
 
 
+# Changes when the card text changes for the same node version (sprint 5: language and source
+# kind in the header), so cards cached by an older version are rebuilt.
+CARD_FORMAT = "2"
+
+
 def _key(ctx, node_id: str) -> str | None:
     row = ctx.conn.execute(
         "SELECT content_hash FROM node_versions WHERE branch = ? AND node_id = ? "
         "AND valid_to IS NULL",
         (ctx.branch, node_id),
     ).fetchone()
-    return row["content_hash"] if row else None
+    return f"{CARD_FORMAT}:{row['content_hash']}" if row else None
 
 
 def get_with_status(ctx, node_id: str, detail: str = "full") -> tuple[Card, bool]:

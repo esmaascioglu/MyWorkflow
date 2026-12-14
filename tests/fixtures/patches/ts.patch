@@ -1,0 +1,14 @@
+*** Begin Patch
+*** Update File: apps/shop-web/src/cart/cart.ts
+@@ export class Cart extends BaseCart implements Priced {
+   add(cents: number): void {
+-    this.items.push(cents);
++    this.items.push(Math.round(cents));
+     this.#log('add');
+*** Add File: apps/shop-web/src/ui/Total.tsx
++/** The cart total. */
++export function Total({ cents }: { cents: number }) {
++  return <b>{cents}</b>;
++}
+*** Delete File: apps/shop-web/src/api/client.js
+*** End Patch

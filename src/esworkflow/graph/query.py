@@ -32,7 +32,8 @@ def is_internal(node_id: str) -> bool:
 def node(ctx, node_id: str) -> dict | None:
     row = ctx.conn.execute(
         "SELECT nv.node_id AS id, n.kind, nv.path, nv.start_line, nv.end_line, nv.doc, "
-        "nv.text, nv.content_hash FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
+        "nv.text, nv.content_hash, n.language, n.source_kind FROM node_versions nv "
+        "JOIN nodes n ON n.id = nv.node_id "
         "WHERE nv.branch = ? AND nv.node_id = ? AND nv.valid_to IS NULL",
         (ctx.branch, node_id),
     ).fetchone()
