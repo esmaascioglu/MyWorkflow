@@ -291,7 +291,7 @@ class Collector:
                 node_id = self.node_of_tree.get(declarator.id)
                 for name in pattern_names(declarator.child_by_field_name("name")):
                     exports[name] = (
-                        Binding("id", node_id) if node_id else Binding("const", self.module_id)
+                        Binding("id", node_id) if node_id else self._module_const(declarator)
                     )
             return
         node_id = self.node_of_tree.get(declaration.id)
@@ -343,7 +343,7 @@ class Collector:
                 return
         if scope == self.module_id:
             for name in names:
-                table[name] = Binding("const", self.module_id)
+                table[name] = self._module_const(node)
             return
         declaration = node.parent
         is_const = declaration is not None and self.x.node_text(declaration.child(0)) == "const"
@@ -362,6 +362,25 @@ class Collector:
                 return
         for name in names:
             table[name] = Binding("local")
+
+    def _module_const(self, declarator) -> Binding:
+        """A module-level variable that is no definition. `const a = b` (also through `as`,
+        `satisfies`, parentheses and `!`) is an alias of the module's own binding `b`: a const
+        is never assigned again, so calling `a` calls what `b` stands for."""
+        name_node = declarator.child_by_field_name("name")
+        declaration = declarator.parent
+        inner = _unwrap_value(declarator.child_by_field_name("value"))
+        if (
+            name_node is not None
+            and name_node.type == "identifier"
+            and inner is not None
+            and inner.type == "identifier"
+            and declaration is not None
+            and self.x.node_text(declaration.child(0)) == "const"
+            and self.text(inner) != self.text(name_node)
+        ):
+            return Binding("alias", self.text(inner))
+        return Binding("const", self.module_id)
 
     def _require_spec(self, value) -> str | None:
         """`require('m')` -> 'm'."""

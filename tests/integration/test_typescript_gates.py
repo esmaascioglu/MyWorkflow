@@ -159,6 +159,8 @@ def test_impact_check_and_review_on_typescript(shop_web_brain, monkeypatch):
     assert ADD in [c["node_id"] for c in packet["changed_nodes"]]
     tests = {test["id"]: test for test in packet["tests"]}
     assert "apps/shop-web/tests/cart.test.ts" in tests  # calls Cart.add
+    # the module and its helper `filled` both call Cart.add: the file is listed once
+    assert len(tests) == len(packet["tests"])
     assert all(test["command"] is None for test in tests.values())
 
 

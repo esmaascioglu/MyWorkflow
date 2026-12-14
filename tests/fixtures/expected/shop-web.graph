@@ -1,3 +1,4 @@
+edge calls examples.demo.demo -> npm:@shop/cart.Cart
 edge calls src.api.client.fetchOffer -> src.money.formatPrice
 edge calls src.api.offers.bestOffer -> src.cart.cart.Cart
 edge calls src.api.offers.bestOffer -> src.cart.cart.Cart.add
@@ -11,6 +12,8 @@ edge calls src.cart.cart.Cart.total -> src.cart.base.BaseCart.reset
 edge calls src.cart.cart.Cart.total -> src.cart.cart.Cart.add
 edge calls src.cart.cart.Cart.total -> src.cart.total.cartTotal
 edge calls src.cart.total.cartTotal -> unresolved:items.reduce
+edge calls src.hooks.pick -> src.cart.cart.Cart
+edge calls src.hooks.pick -> unresolved:select
 edge calls src.money.Money.format -> src.money.formatPrice
 edge calls src.money.formatPrice -> unresolved:(cents / 100).toFixed
 edge calls src.money~js.Money.format -> src.money~js.formatPrice
@@ -28,10 +31,26 @@ edge calls tests.__tests__.money_spec -> unresolved:expect(price(100)).toBe
 edge calls tests.__tests__.money_spec -> unresolved:test
 edge calls tests.cart_test -> npm:vitest.describe
 edge calls tests.cart_test -> npm:vitest.expect
+edge calls tests.cart_test -> npm:vitest.expect
+edge calls tests.cart_test -> npm:vitest.expect
+edge calls tests.cart_test -> npm:vitest.expect
+edge calls tests.cart_test -> npm:vitest.it
+edge calls tests.cart_test -> npm:vitest.it
 edge calls tests.cart_test -> npm:vitest.it
 edge calls tests.cart_test -> src.cart.cart.Cart
+edge calls tests.cart_test -> src.cart.cart.Cart
+edge calls tests.cart_test -> src.cart.cart.Cart
 edge calls tests.cart_test -> src.cart.cart.Cart.add
+edge calls tests.cart_test -> src.hooks.pick
+edge calls tests.cart_test -> unresolved:count
+edge calls tests.cart_test -> unresolved:count
 edge calls tests.cart_test -> unresolved:expect(cart.size).toBe
+edge calls tests.cart_test -> unresolved:expect(choose((c) => c.size)).toBe
+edge calls tests.cart_test -> unresolved:expect(count(new Cart())).toBe
+edge calls tests.cart_test -> unresolved:expect(count(new Cart())).toBe
+edge calls tests.cart_test.filled -> src.cart.cart.Cart
+edge calls tests.cart_test.filled -> src.cart.cart.Cart.add
+edge contains examples.demo -> examples.demo.demo
 edge contains src.api.client -> src.api.client.fetchOffer
 edge contains src.api.offers -> src.api.offers.bestOffer
 edge contains src.cart.base -> src.cart.base.BaseCart
@@ -48,6 +67,7 @@ edge contains src.cart.total -> src.cart.total.Priced
 edge contains src.cart.total -> src.cart.total.cartTotal
 edge contains src.cart.total -> src.cart.total.label
 edge contains src.cart.total.cartTotal -> src.cart.total.cartTotal.sum
+edge contains src.hooks -> src.hooks.pick
 edge contains src.money -> src.money.Money
 edge contains src.money -> src.money.formatPrice
 edge contains src.money.Money -> src.money.Money.constructor
@@ -58,6 +78,8 @@ edge contains src.money~js.Money -> src.money~js.Money.constructor
 edge contains src.money~js.Money -> src.money~js.Money.format
 edge contains src.ui.Badge -> src.ui.Badge.Badge
 edge contains src.ui.CartView -> src.ui.CartView.CartView
+edge contains tests.cart_test -> tests.cart_test.filled
+edge imports examples.demo -> npm:@shop/cart
 edge imports src.api.client -> src.money
 edge imports src.api.offers -> src.cart.cart
 edge imports src.api.offers -> src.cart.index
@@ -67,6 +89,7 @@ edge imports src.cart.cart -> src.cart.total
 edge imports src.cart.index -> src.cart.base
 edge imports src.cart.index -> src.cart.cart
 edge imports src.cart.index -> src.cart.total
+edge imports src.hooks -> src.cart.cart
 edge imports src.index -> src.cart.index
 edge imports src.index -> src.money
 edge imports src.ui.CartView -> src.cart.index
@@ -77,8 +100,11 @@ edge imports tests.__tests__.money_spec -> src.money
 edge imports tests.__tests__.money_spec -> src.ui.CartView
 edge imports tests.cart_test -> npm:vitest
 edge imports tests.cart_test -> src.cart.cart
+edge imports tests.cart_test -> src.hooks
 edge inherits src.cart.cart.Cart -> src.cart.base.BaseCart
 edge references src.cart.cart.Cart -> src.cart.total.Priced
+node examples.demo module apps/shop-web/examples/demo.js:1-6
+node examples.demo.demo function apps/shop-web/examples/demo.js:4-6 function
 node src.api.client module apps/shop-web/src/api/client.js:1-10
 node src.api.client.fetchOffer function apps/shop-web/src/api/client.js:5-8 function
 node src.api.offers module apps/shop-web/src/api/offers.mjs:1-10
@@ -101,6 +127,8 @@ node src.cart.total.Priced class apps/shop-web/src/cart/total.ts:8-10 interface
 node src.cart.total.cartTotal function apps/shop-web/src/cart/total.ts:18-21 arrow
 node src.cart.total.cartTotal.sum function apps/shop-web/src/cart/total.ts:19-19 arrow
 node src.cart.total.label function apps/shop-web/src/cart/total.ts:24-24 arrow
+node src.hooks module apps/shop-web/src/hooks.ts:1-15
+node src.hooks.pick function apps/shop-web/src/hooks.ts:10-12 function
 node src.index module apps/shop-web/src/index.ts:1-3
 node src.money module apps/shop-web/src/money.ts:1-21
 node src.money.Money class apps/shop-web/src/money.ts:15-21 class
@@ -117,4 +145,5 @@ node src.ui.Badge.Badge function apps/shop-web/src/ui/Badge.jsx:2-4 function
 node src.ui.CartView module apps/shop-web/src/ui/CartView.tsx:1-14
 node src.ui.CartView.CartView function apps/shop-web/src/ui/CartView.tsx:8-14 function
 node tests.__tests__.money_spec module apps/shop-web/tests/__tests__/money.spec.tsx:1-10
-node tests.cart_test module apps/shop-web/tests/cart.test.ts:1-10
+node tests.cart_test module apps/shop-web/tests/cart.test.ts:1-32
+node tests.cart_test.filled function apps/shop-web/tests/cart.test.ts:5-9 function

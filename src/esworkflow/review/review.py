@@ -178,6 +178,7 @@ def review_start(ctx, session) -> dict:
 
     tests, seen_tests = [], set()
     pythons: dict[str, str] = {}
+    target_ids: set[str] = set()  # one entry per test target: a file can hold several tests
     for node_id in [*live, *(a["node_id"] for a in affected)]:
         candidates = query.tests_for(ctx, node_id)
         if query.is_test_function(
@@ -191,7 +192,8 @@ def review_start(ctx, session) -> dict:
                 continue
             seen_tests.add(test_id)
             target = pytest_target(ctx, test_id, pythons) or test_file_target(ctx, test_id)
-            if target:
+            if target and target["id"] not in target_ids:
+                target_ids.add(target["id"])
                 tests.append(target)
 
     similar, seen_mistakes = [], set()

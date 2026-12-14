@@ -175,9 +175,13 @@ class _TsResolver(_Resolver):
             return self.resolve_import(pf, binding.value, hops)
         if binding.kind == "const":
             return CONST, binding.value
-        if binding.kind == "ref":  # export { a as b }: the module's own binding `a`
+        if binding.kind in ("ref", "alias"):
+            # export { a as b }, const b = a: the module's own binding `a`. An alias of a name
+            # the module does not bind (a global) is a constant of the module.
             local = pf.bindings.get(pf.module_id, {}).get(binding.value)
-            return self.binding_target(pf, local, hops + 1) if local else (UNKNOWN, "")
+            if local is not None:
+                return self.binding_target(pf, local, hops + 1)
+            return (CONST, pf.module_id) if binding.kind == "alias" else (UNKNOWN, "")
         return UNKNOWN, ""
 
     def export_lookup(self, module_id: str, name: str, hops: int) -> tuple[str, str]:

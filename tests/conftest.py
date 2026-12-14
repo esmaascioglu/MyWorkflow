@@ -40,6 +40,10 @@ def sample_repo(tmp_path: Path) -> Path:
     git(repo, "config", "user.name", "Test User")
     git(repo, "config", "user.email", "test@example.invalid")
     git(repo, "config", "commit.gpgsign", "false")
+    # git 2.5x starts a detached `git maintenance run --auto` after a commit; it repacks and
+    # writes `.git/info/refs` at a random later moment, which the path audit would see.
+    git(repo, "config", "maintenance.auto", "false")
+    git(repo, "config", "gc.auto", "0")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "initial")
     return repo

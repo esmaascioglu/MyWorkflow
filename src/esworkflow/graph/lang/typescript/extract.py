@@ -80,6 +80,45 @@ def _first_error_line(root) -> int:
                 return root.start_point[0] + 1
 
 
+# Type-only constructs: a parse error inside one of them touches no node and no edge, because
+# definitions and references are never read from type positions.
+_TYPE_ONLY = (
+    "type_alias_declaration",
+    "interface_declaration",
+    "type_annotation",
+    "type_arguments",
+    "type_parameters",
+    "ambient_declaration",
+)
+
+
+def _error_nodes(root):
+    """Every ERROR and MISSING node (outermost ones; their insides are not entered)."""
+    out = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node.is_error or node.is_missing:
+            out.append(node)
+            continue
+        if node.has_error:
+            stack.extend(node.children)
+    return out
+
+
+def errors_only_in_types(root) -> bool:
+    """True when every parse error lies inside a type-only construct. The TypeScript grammar
+    rejects some valid types (a generic call signature on the line after another member of an
+    object type), and tree-sitter keeps such an error inside the type."""
+    for node in _error_nodes(root):
+        parent = node.parent
+        while parent is not None and parent.type not in _TYPE_ONLY:
+            parent = parent.parent
+        if parent is None:
+            return False
+    return True
+
+
 def unwrap(value):
     """The expression inside parentheses, `as`, `satisfies`, `!` and type assertions."""
     while value is not None and value.type in _WRAPPERS:
@@ -90,6 +129,26 @@ def unwrap(value):
             inner = inner[-1:]  # <T>expr: the expression comes last
         value = inner[0] if inner else None
     return value
+
+
+def _outside_anonymous_functions(defs: list[_Def]) -> list[_Def]:
+    """Definitions inside an anonymous function (a callback: `it('...', () => { function
+    Counter() {} })`) are left out: the callback has no id, so they would all be named after
+    the module and collide. Their calls belong to the node around the callback, like the rest of
+    the callback's code."""
+    kept = defs
+    while True:  # a definition inside a left-out one is left out too
+        bodies = {d.body.id for d in kept}
+        inner = []
+        for d in kept:
+            parent = d.tree_node.parent
+            while parent is not None and parent.type not in _FUNCTION_LIKE:
+                parent = parent.parent
+            if parent is None or parent.id in bodies:
+                inner.append(d)
+        if len(inner) == len(kept):
+            return kept
+        kept = inner
 
 
 def _inside_declare(node) -> bool:
@@ -190,7 +249,7 @@ class _Extractor:
             item = self._candidate(label.removeprefix("definition."), node, name_node, value)
             if item is not None and not _inside_declare(node):
                 found.append(item)
-        return found
+        return _outside_anonymous_functions(found)
 
     def _candidate(self, label: str, node, name_node, value) -> _Def | None:
         name = self.node_text(name_node)
@@ -335,7 +394,7 @@ def parse_file(
         error = f"{PARSER_UNAVAILABLE} {exc}"
         return ParsedFile(rel_path, module_id, [], [], error, language=language)
     root = tree.root_node
-    if root.has_error:
+    if root.has_error and not errors_only_in_types(root):
         error = f"SyntaxError: line {_first_error_line(root)}"
         return ParsedFile(rel_path, module_id, [], [], error, language=language)
     return _Extractor(data, rel_path, module_id, grammar, language).run(root)

@@ -18,6 +18,7 @@ EXPECTED = Path(__file__).parent.parent / "fixtures" / "expected" / "shop-web.gr
 
 DOCS = {
     "src.index": "Public entry of the shop web helpers.",
+    "src.hooks.pick": "Pick a value from a new cart.",
     "src.money": "Money helpers for the shop web frontend.",
     "src.money.formatPrice": "Format a price in cents for display.",
     "src.money.Money": "An amount of money in cents.",
@@ -228,7 +229,7 @@ def test_language_stats(shop_web_brain):
 
     stats = language_stats(shop_web_brain.ctx)
     assert set(stats) == {"typescript", "javascript"}
-    assert stats["javascript"]["files"] == 4 and stats["typescript"]["files"] == 9
+    assert stats["javascript"]["files"] == 5 and stats["typescript"]["files"] == 10
     ts = stats["typescript"]
     assert ts["internal"] + ts["external"] + ts["unresolved"] > 0
 
@@ -279,7 +280,10 @@ def test_path_aliases_resolve(shop_web_brain):
     assert "src.cart.cart.Cart.add" in _edges(b, "tests.cart_test")
     from esworkflow.graph.query import tests_for
 
-    assert tests_for(b.ctx, "src.cart.cart.Cart.add") == ["tests.cart_test"]
+    assert tests_for(b.ctx, "src.cart.cart.Cart.add") == [
+        "tests.cart_test",
+        "tests.cart_test.filled",
+    ]
 
 
 def _set_aliases(brain, value: bool) -> None:
@@ -344,3 +348,40 @@ def test_extends_is_reported_once_and_does_not_raise(shop_web_brain):
         broken.unlink()
     full_index(b.ctx)
     assert "src.cart.cart" in _edges(b, "tests.cart_test", "imports")
+
+
+def test_a_parse_error_inside_a_type_is_no_syntax_error(shop_web_brain):
+    """The grammar rejects a generic call signature on the line after another member of an
+    object type (`src/hooks.ts`); the error stays inside the type, so the file's definitions
+    and calls are kept and no syntax error is reported."""
+    db = shop_web_brain.db
+    row = db.execute("SELECT error FROM files WHERE path = 'apps/shop-web/src/hooks.ts'").fetchone()
+    assert row["error"] is None
+    calls = {
+        r[0]
+        for r in db.execute(
+            "SELECT target FROM edges WHERE valid_to IS NULL AND source = 'src.hooks.pick'"
+        )
+    }
+    assert "src.cart.cart.Cart" in calls
+
+
+def test_definitions_inside_callbacks_are_left_out(shop_web_brain):
+    """Two `it()` callbacks each define `count`: neither becomes a node (they would collide
+    under the module's name), and their calls belong to the test module. A top-level helper
+    is a node."""
+    db = shop_web_brain.db
+    ids = {r[0] for r in db.execute("SELECT id FROM nodes WHERE id LIKE 'tests.cart_test%'")}
+    assert ids == {"tests.cart_test", "tests.cart_test.filled"}
+
+
+def test_a_module_const_alias_resolves_to_its_function(shop_web_brain):
+    """`export const choose = pick as typeof pick`: a call of `choose` is a call of `pick`."""
+    calls = {
+        r[0]
+        for r in shop_web_brain.db.execute(
+            "SELECT target FROM edges WHERE valid_to IS NULL AND source = 'tests.cart_test' "
+            "AND type = 'calls'"
+        )
+    }
+    assert "src.hooks.pick" in calls and "unresolved:choose" not in calls
