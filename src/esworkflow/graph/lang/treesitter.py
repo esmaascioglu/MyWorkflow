@@ -129,14 +129,18 @@ def query_text(text: str, grammar: str) -> str:
 
 def query(grammar: str, language_folder: str, name: str):
     """The compiled query `<language_folder>/queries/<name>.scm` for a grammar, cached. A
-    broken query file raises `tree_sitter.QueryError`."""
+    broken query file raises `tree_sitter.QueryError`. `a+b` compiles the files `a.scm` and
+    `b.scm` into one query: each compile has a fixed cost of a few ms, which a hook pays once
+    per grammar this way (sprint 5 step 11). Capture names must then be distinct."""
     key = (grammar, language_folder, name)
     if key not in _queries:
         import tree_sitter
 
-        path = QUERIES / language_folder / "queries" / f"{name}.scm"
-        text = query_text(path.read_text(encoding="utf-8"), grammar)
-        _queries[key] = tree_sitter.Query(load(grammar), text)
+        texts = []
+        for part in name.split("+"):
+            path = QUERIES / language_folder / "queries" / f"{part}.scm"
+            texts.append(query_text(path.read_text(encoding="utf-8"), grammar))
+        _queries[key] = tree_sitter.Query(load(grammar), "\n".join(texts))
     return _queries[key]
 
 

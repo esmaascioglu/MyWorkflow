@@ -102,6 +102,15 @@ def last_commit_info(cwd: Path) -> str | None:
     return proc.stdout.decode("utf-8", "replace").strip() or None
 
 
+def head_and_info(cwd: Path) -> tuple[str | None, str | None]:
+    """`head_sha` and `last_commit_info` with one git call (the edit hooks' snapshots)."""
+    proc = _run(cwd, "log", "-1", "--format=%H%x00%an|%cI|%s", check=False)
+    if proc.returncode != 0:
+        return head_sha(cwd), None  # no commit yet (or not a repository: raises there)
+    sha, _, info = proc.stdout.decode("utf-8", "replace").strip().partition("\x00")
+    return (sha or None), (info or None)
+
+
 def is_dirty(cwd: Path, paths: list[str] | None = None) -> bool:
     """True when tracked files (optionally limited to `paths`) differ from HEAD."""
     root = toplevel(cwd)

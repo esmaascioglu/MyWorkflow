@@ -10,6 +10,12 @@ re-indexes a real change, as after an agent's edit. The file is restored at the 
     uv run python scripts/bench_hook.py [-n 200] [--event pre-edit|post-edit]
     uv run python scripts/bench_hook.py --repo /path/to/project --file app/x.py \
         --old-string "    return x"
+    uv run python scripts/bench_hook.py --event post-edit --file \
+        apps/shop-web/src/cart/cart.ts --old-string "    this.items.push(cents);"
+
+A TypeScript or JavaScript file gets a `//` comment instead of `#`. With the fixture, a file under
+`apps/shop-web` builds the TypeScript brain of that folder and flags `--flag` (default: the
+method `Cart.add`).
 """
 
 from __future__ import annotations
@@ -30,7 +36,7 @@ ES_HOOK = Path(sys.executable).parent / "es-hook"
 ES = Path(sys.executable).parent / "es"
 
 
-def fixture_repo(tmp: Path) -> Path:
+def fixture_repo(tmp: Path, scope: str = "apps/shop", flag: str | None = None) -> Path:
     repo = tmp / "repo"
     shutil.copytree(FIXTURE, repo)
     for args in (
@@ -49,11 +55,16 @@ def fixture_repo(tmp: Path) -> Path:
         ],
     ):
         subprocess.run(["git", *args], cwd=repo, check=True)
+    subprocess.run([str(ES), "init", "--scope", scope], cwd=repo, check=True, capture_output=True)
     subprocess.run(
-        [str(ES), "init", "--scope", "apps/shop"], cwd=repo, check=True, capture_output=True
-    )
-    subprocess.run(
-        [str(ES), "flag", "shop.pricing.rules.apply_pricing_rules", "orange", "--reason", "bench"],
+        [
+            str(ES),
+            "flag",
+            flag or "shop.pricing.rules.apply_pricing_rules",
+            "orange",
+            "--reason",
+            "bench",
+        ],  # fmt: skip
         cwd=repo,
         check=True,
         capture_output=True,
@@ -68,10 +79,17 @@ def main() -> None:
     ap.add_argument("--file", default="apps/shop/shop/pricing/rules.py")
     ap.add_argument("--old-string", default="    floor = _segment_floor(segment)")
     ap.add_argument("--event", choices=("pre-edit", "post-edit"), default="pre-edit")
+    ap.add_argument("--flag", help="node to flag orange in the fixture brain")
     args = ap.parse_args()
+    comment = b"  # bench" if args.file.endswith((".py", ".pyi")) else b"  // bench"
 
     with tempfile.TemporaryDirectory() as tmp:
-        repo = args.repo.resolve() if args.repo else fixture_repo(Path(tmp))
+        if args.repo:
+            repo = args.repo.resolve()
+        elif args.file.startswith("apps/shop-web/"):
+            repo = fixture_repo(Path(tmp), "apps/shop-web", args.flag or "src.cart.cart.Cart.add")
+        else:
+            repo = fixture_repo(Path(tmp), flag=args.flag)
         payload = json.dumps(
             {
                 "session_id": "bench",
@@ -96,7 +114,7 @@ def main() -> None:
         try:
             for i in range(args.n):
                 if args.event == "post-edit":
-                    changed = original.replace(old, old + b"  # bench") if i % 2 == 0 else original
+                    changed = original.replace(old, old + comment) if i % 2 == 0 else original
                     target.write_bytes(changed)
                 # a new session id every call, so the card cache does not hide the card cost
                 data = payload.replace('"bench"', f'"bench-{i}"')

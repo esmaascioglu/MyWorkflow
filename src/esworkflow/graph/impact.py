@@ -105,8 +105,15 @@ def impact(ctx, targets: list[str] | None, hops: int = 2) -> ImpactResult:
 
 
 def impact_of_nodes(
-    ctx, changed: list[str], *, hops: int = 2, deleted_info: dict | None = None
+    ctx,
+    changed: list[str],
+    *,
+    hops: int = 2,
+    deleted_info: dict | None = None,
+    flagged_only: bool = False,
 ) -> ImpactResult:
+    """`flagged_only`: rows for flagged nodes only (the post-edit hook, which names flagged
+    callers): a hub's thousands of unflagged callers cost no node lookups."""
     deleted_info = deleted_info or {}
     conn, branch = ctx.conn, ctx.branch
     flags = query.all_flags(ctx)
@@ -141,6 +148,8 @@ def impact_of_nodes(
                 distance[callee] = (1, "callee", "calls")
 
     for node_id, (dist, direction, via) in distance.items():
+        if flagged_only and query.effective_flag(ctx, node_id, flags) is None:
+            continue
         info = query.node(ctx, node_id)
         if info is None:
             if node_id in deleted_info:

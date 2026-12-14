@@ -160,7 +160,7 @@ def test_sprint4_database_gets_languages(tmp_path):
         "INSERT INTO files(path, branch, content_hash, indexed_at) "
         "VALUES ('a.py', 'main', 'h', 't')"
     )
-    assert db.migrate(conn) == 7
+    assert db.migrate(conn) == 8
     rows = {r["id"]: r for r in conn.execute("SELECT id, language, source_kind FROM nodes")}
     assert rows["shop.models"]["language"] == "python"
     assert rows["shop.models"]["source_kind"] is None

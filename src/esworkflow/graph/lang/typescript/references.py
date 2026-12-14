@@ -15,6 +15,7 @@ from __future__ import annotations
 from bisect import bisect_right
 
 from esworkflow.graph.lang import treesitter
+from esworkflow.graph.lang.typescript.extract import QUERY
 from esworkflow.graph.lang.typescript.resolve import EXPORTS, IMPORT_SEP
 from esworkflow.graph.model import Binding, RawRef
 
@@ -149,9 +150,7 @@ class Collector:
     # ---- the run --------------------------------------------------------------------------
 
     def run(self) -> None:
-        caps = treesitter.captures(
-            treesitter.query(self.x.grammar, FOLDER, "references"), self.root
-        )
+        caps = treesitter.captures(treesitter.query(self.x.grammar, FOLDER, QUERY), self.root)
         self._scopes(caps.get("scope", []))
         self._definitions()
         for node in caps.get("import", []):

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from esworkflow import db, gitutil, globs
+from esworkflow.graph import pass1_cache
 from esworkflow.graph.lang import (
     HOOK_PARSE_LIMIT_MS,
     INDEX_PARSE_LIMIT_MS,
@@ -206,9 +207,89 @@ class FamilyResolution(Resolution):
     external_language: dict[str, str] = field(default_factory=dict)  # external id -> family
 
 
+class LazyKinds(dict):
+    """id -> (kind, language) of the branch after pass 1: the re-parsed files' nodes are held
+    here, every other id is read from the database when asked (an index lookup). Large
+    repositories pay per lookup instead of loading every id (the post-edit hook budget).
+    `materialize` gives the whole mapping, for resolvers that need to iterate it."""
+
+    def __init__(self, ctx, gone: set[str]):
+        super().__init__()
+        self.ctx = ctx
+        self.gone = gone  # ids of re-parsed or deleted files that are not in the overlay
+        self.looked_up: dict[str, tuple[str, str] | None] = {}
+
+    def _lookup(self, node_id):
+        if dict.__contains__(self, node_id):
+            return dict.__getitem__(self, node_id)
+        if node_id in self.gone:
+            return None
+        if node_id not in self.looked_up:
+            row = self.ctx.conn.execute(
+                "SELECT n.kind, n.language FROM node_versions nv JOIN nodes n "
+                "ON n.id = nv.node_id WHERE nv.branch = ? AND nv.node_id = ? "
+                "AND nv.valid_to IS NULL",
+                (self.ctx.branch, node_id),
+            ).fetchone()
+            self.looked_up[node_id] = (row[0], row[1]) if row else None
+        return self.looked_up[node_id]
+
+    def __contains__(self, node_id) -> bool:
+        return self._lookup(node_id) is not None
+
+    def __getitem__(self, node_id):
+        found = self._lookup(node_id)
+        if found is None:
+            raise KeyError(node_id)
+        return found
+
+    def get(self, node_id, default=None):
+        found = self._lookup(node_id)
+        return default if found is None else found
+
+    def materialize(self) -> dict[str, tuple[str, str]]:
+        whole = {k: v for k, v in current_kinds(self.ctx).items() if k not in self.gone}
+        whole.update(dict(self.items()))
+        return whole
+
+    def family(self, family: str) -> FamilyKinds:
+        return FamilyKinds(self, family)
+
+
+class FamilyKinds:
+    """id -> kind of one language family, over `LazyKinds` (lookups only, no iteration)."""
+
+    def __init__(self, kinds: LazyKinds, family: str):
+        self.kinds = kinds
+        self.family_name = family
+
+    def get(self, node_id, default=None):
+        found = self.kinds.get(node_id)
+        if found is None or family_of(found[1]) != self.family_name:
+            return default
+        return found[0]
+
+    def __contains__(self, node_id) -> bool:
+        return self.get(node_id) is not None
+
+    def __getitem__(self, node_id):
+        found = self.get(node_id)
+        if found is None:
+            raise KeyError(node_id)
+        return found
+
+
+# Families whose resolver only looks ids up (never iterates them): they get `FamilyKinds`.
+LOOKUP_ONLY_FAMILIES = ("typescript",)
+
+
 def _known_for(known, family: str):
     """The known ids of one language family. `known` maps id -> (kind, language), or id ->
     kind / a set (callers that hold one family only)."""
+    if isinstance(known, LazyKinds):
+        if family in LOOKUP_ONLY_FAMILIES:
+            return known.family(family)
+        known = known.materialize()
     if isinstance(known, dict) and known and isinstance(next(iter(known.values())), tuple):
         return {i: kind for i, (kind, language) in known.items() if family_of(language) == family}
     return known
@@ -218,7 +299,9 @@ def _drop_foreign_externals(part, known, family: str) -> None:
     """An external id of one family that is an internal node of another family (a Python
     `import src.money` while `src/money.ts` is indexed) would make the edge point into the other
     language, because both share the id. Such targets become `unresolved:` instead."""
-    if not (isinstance(known, dict) and known and isinstance(next(iter(known.values())), tuple)):
+    if not isinstance(known, LazyKinds) and not (
+        isinstance(known, dict) and known and isinstance(next(iter(known.values())), tuple)
+    ):
         return
     foreign = {
         node_id
@@ -272,6 +355,40 @@ def resolve_full(
 # ---- database reads -----------------------------------------------------------------------
 
 
+def interface_hash(pf: ParsedFile) -> str:
+    """What other files' resolution may read of this file: its node ids and kinds, the bindings
+    of its module scope and export scope, and its class bases. A body-only edit keeps it."""
+    import json
+
+    scopes = (pf.module_id, pf.module_id + "#exports")
+    data = [
+        sorted((n.id, n.kind) for n in pf.nodes),
+        {
+            scope: sorted((name, b.kind, b.value) for name, b in pf.bindings.get(scope, {}).items())
+            for scope in scopes
+        },
+        sorted(
+            (r.source, r.form, list(r.parts), r.text) for r in pf.raw_refs if r.kind == "inherits"
+        ),
+    ]
+    return hashlib.sha1(json.dumps(data, separators=(",", ":")).encode()).hexdigest()
+
+
+def _stored_hashes_of(ctx, paths) -> dict[str, str]:
+    """`_stored_hashes` for some paths only (hooks: one file, not the whole branch)."""
+    paths = sorted(set(paths))
+    out: dict[str, str] = {}
+    for i in range(0, len(paths), 500):
+        chunk = paths[i : i + 500]
+        marks = ",".join("?" * len(chunk))
+        for r in ctx.conn.execute(
+            f"SELECT path, content_hash FROM files WHERE branch = ? AND path IN ({marks})",
+            (ctx.branch, *chunk),
+        ):
+            out[r["path"]] = r["content_hash"]
+    return out
+
+
 def _stored_hashes(ctx) -> dict[str, str]:
     rows = ctx.conn.execute(
         "SELECT path, content_hash FROM files WHERE branch = ?", (ctx.branch,)
@@ -299,6 +416,47 @@ def _current_module_ids(ctx) -> dict[str, str]:
     return {r["path"]: r["node_id"] for r in rows}
 
 
+class StoredModuleIds(dict):
+    """path -> current module id, read one path at a time (an index lookup), for runs that add
+    and remove no file: then no module id can change, and the ids of the whole branch need not
+    be computed. Behaves as the `ids` mapping of `module_id` and as `module_paths` of the
+    resolvers (`get`)."""
+
+    def __init__(self, ctx):
+        super().__init__()
+        self.ctx = ctx
+        self.missing: set[str] = set()
+
+    def _lookup(self, path: str) -> str | None:
+        if dict.__contains__(self, path):
+            return dict.__getitem__(self, path)
+        if path in self.missing:
+            return None
+        row = self.ctx.conn.execute(
+            "SELECT nv.node_id FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
+            "WHERE nv.branch = ? AND nv.path = ? AND nv.valid_to IS NULL AND n.kind = 'module'",
+            (self.ctx.branch, path),
+        ).fetchone()
+        if row is None:
+            self.missing.add(path)
+            return None
+        self[path] = row[0]
+        return row[0]
+
+    def __contains__(self, path) -> bool:
+        return self._lookup(path) is not None
+
+    def __getitem__(self, path):
+        found = self._lookup(path)
+        if found is None:
+            raise KeyError(path)
+        return found
+
+    def get(self, path, default=None):
+        found = self._lookup(path)
+        return default if found is None else found
+
+
 def _current_versions(ctx, rel_path: str) -> dict[str, dict]:
     rows = ctx.conn.execute(
         "SELECT rowid, node_id, content_hash, path, start_line, end_line FROM node_versions "
@@ -323,6 +481,7 @@ class _Run:
         self._module_paths: dict[str, str] | None = None
         self.ids: dict[str, str] | None = None  # module ids, when non-Python files take part
         self._configs = None
+        self.stored_ids: StoredModuleIds | None = None
         self.re_resolve: set[str] = set()  # files to resolve again without a change (config)
         self.after_commit: list = []  # run after the index is written (meta records)
         # hooks (a session) parse one file within the hook budget; other runs get more time
@@ -343,7 +502,7 @@ class _Run:
     def snapshot(self) -> int:
         if self.snapshot_id is None:
             root = self.ctx.root
-            sha = gitutil.head_sha(root)
+            sha, info = gitutil.head_and_info(root)
             dirty = (
                 1 if self.session_id else int(gitutil.is_dirty(root, list(self.ctx.config.scope)))
             )
@@ -356,7 +515,7 @@ class _Run:
                     dirty,
                     self.kind,
                     self.session_id,
-                    gitutil.last_commit_info(root) if sha else None,
+                    info if sha else None,
                     utc_now(),
                 ),
             )
@@ -364,24 +523,38 @@ class _Run:
         return self.snapshot_id
 
     def parse_disk(self, rel_path: str) -> ParsedFile | None:
+        """A file that is resolved again without a change of its own. A non-Python file comes
+        from the pass 1 cache when its hash and module id still match."""
         if rel_path not in self._parsed_cache:
             try:
                 data = (self.ctx.root / rel_path).read_bytes()
-                pf = parse_text(self.ctx, data, rel_path, self.ids, limit_ms=self.limit_ms)
             except OSError:
-                pf = None
+                self._parsed_cache[rel_path] = None
+                return None
+            pf = None
+            digest = ""
+            if not _is_python(rel_path):
+                digest = file_hash(data)
+                mid = module_id(self.ctx, rel_path, self.ids)
+                pf = pass1_cache.load(self.conn, self.ctx.branch, rel_path, digest, mid)
+            if pf is None:
+                pf = parse_text(self.ctx, data, rel_path, self.ids, limit_ms=self.limit_ms)
+                if digest and pf.error is None:
+                    pass1_cache.store(self.conn, self.ctx.branch, pf, digest)
             self._parsed_cache[rel_path] = pf
         return self._parsed_cache[rel_path]
 
     def lookup_module(self, mod_id: str) -> ParsedFile | None:
         if self._module_paths is None:
-            rows = self.conn.execute(
-                "SELECT nv.node_id, nv.path FROM node_versions nv JOIN nodes n "
-                "ON n.id = nv.node_id WHERE nv.branch = ? AND nv.valid_to IS NULL "
+            self._module_paths = {}
+        if mod_id not in self._module_paths:  # one index lookup per module asked for
+            row = self.conn.execute(
+                "SELECT nv.path FROM node_versions nv JOIN nodes n ON n.id = nv.node_id "
+                "WHERE nv.branch = ? AND nv.node_id = ? AND nv.valid_to IS NULL "
                 "AND n.kind = 'module'",
-                (self.ctx.branch,),
-            ).fetchall()
-            self._module_paths = {r["node_id"]: r["path"] for r in rows}
+                (self.ctx.branch, mod_id),
+            ).fetchone()
+            self._module_paths[mod_id] = row[0] if row else None
         path = self._module_paths.get(mod_id)
         if path is None:
             return None
@@ -391,9 +564,12 @@ class _Run:
     def _plan_ids(self, stored: dict[str, str], candidates: list[str], deleted: list[str]):
         """Module ids for this run, and the stored files whose id changes (a file of another
         language now claims it, or gave it up): they are parsed again under the new id."""
-        involved = [*stored, *candidates]
-        if all(_is_python(p) for p in involved):
+        if all(_is_python(p) for p in candidates) and not self._has_other_languages():
             return set()  # Python ids depend on the path alone
+        if all(p in stored for p in candidates) and not any(p in stored for p in deleted):
+            # No file comes or goes: every module id stays as stored (an edit, a hook).
+            self.ids = self.stored_ids = StoredModuleIds(self.ctx)
+            return set()
         self.ids = module_ids(self.ctx, candidates, deleted)
         current = _current_module_ids(self.ctx)
         return {
@@ -404,6 +580,29 @@ class _Run:
             and current[p] != mid
             and in_scope(self.ctx, p)  # disabled or without parser: it leaves at the next walk
         }
+
+    def _has_other_languages(self) -> bool:
+        """Whether the branch holds a file that is not Python (its module id may collide)."""
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM files WHERE branch = ? AND language != 'python' LIMIT 1",
+                (self.ctx.branch,),
+            ).fetchone()
+            is not None
+        )
+
+    def _stored_interfaces(self, paths: list[str]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for i in range(0, len(paths), 500):
+            chunk = paths[i : i + 500]
+            marks = ",".join("?" * len(chunk))
+            for r in self.conn.execute(
+                f"SELECT path, interface_hash FROM files WHERE branch = ? AND path IN ({marks}) "
+                "AND interface_hash IS NOT NULL",
+                (self.ctx.branch, *chunk),
+            ):
+                out[r["path"]] = r["interface_hash"]
+        return out
 
     def _retry_later(self, pf: ParsedFile) -> bool:
         """A parse that stopped at the hook's short time limit, or found no parser, says
@@ -416,7 +615,10 @@ class _Run:
     def run(self, candidates: list[str], deleted: list[str]) -> IndexReport:
         start = time.perf_counter()
         ctx, report = self.ctx, self.report
-        stored = _stored_hashes(ctx)
+        if self.session_id:  # a hook: only the hashes of the files it was given
+            stored = _stored_hashes_of(ctx, [*candidates, *deleted])
+        else:
+            stored = _stored_hashes(ctx)
         report.files_seen = len(candidates)
         renamed = self._plan_ids(stored, candidates, deleted)
         candidates = list(dict.fromkeys([*candidates, *sorted(renamed)]))
@@ -450,14 +652,15 @@ class _Run:
             from esworkflow.vault.stale import detect_stale
 
             detect_stale(ctx, [*report.added, *report.modified, *report.deleted])
-        report.edges_total = self.conn.execute(
-            "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL", (ctx.branch,)
-        ).fetchone()[0]
-        report.unresolved_edges = self.conn.execute(
-            "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL "
-            "AND target LIKE 'unresolved:%'",
-            (ctx.branch,),
-        ).fetchone()[0]
+        if not self.session_id:  # hooks never print the totals: two scans of every edge
+            report.edges_total = self.conn.execute(
+                "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL", (ctx.branch,)
+            ).fetchone()[0]
+            report.unresolved_edges = self.conn.execute(
+                "SELECT count(*) FROM edges WHERE branch = ? AND valid_to IS NULL "
+                "AND target LIKE 'unresolved:%'",
+                (ctx.branch,),
+            ).fetchone()[0]
         report.duration_ms = (time.perf_counter() - start) * 1000
         return report
 
@@ -465,6 +668,8 @@ class _Run:
         ctx, conn, report = self.ctx, self.conn, self.report
         now = utc_now()
         parsed: list[ParsedFile] = []
+        old_interfaces = self._stored_interfaces([p for p, _ in to_parse])
+        same_interface: set[str] = set()  # files whose edit changes nothing other files read
         for rel_path, digest in to_parse:
             pf = self._parsed_cache[rel_path]
             report.files_parsed += 1
@@ -481,16 +686,23 @@ class _Run:
                 report.syntax_errors += 1
                 report.errors[rel_path] = pf.error
                 continue  # keep the previous versions of its nodes
+            if pf.language != "python" and digest:
+                pass1_cache.store(conn, ctx.branch, pf, digest)
             report.collisions += pf.collisions
             parsed.append(pf)
+            interface = interface_hash(pf)
+            if old_interfaces.get(rel_path) == interface:
+                same_interface.add(rel_path)
+            conn.execute(
+                "UPDATE files SET interface_hash = ? WHERE path = ? AND branch = ?",
+                (interface, rel_path, ctx.branch),
+            )
 
         # Known ids after pass 1: current ids of the branch, with the re-parsed files replaced.
-        kinds = current_kinds(ctx)
-        replaced_paths = {pf.path for pf in parsed} | set(deleted)
-        if replaced_paths:
-            for rel_path in replaced_paths:
-                for node_id in _current_versions(ctx, rel_path):
-                    kinds.pop(node_id, None)
+        gone: set[str] = set()
+        for rel_path in {pf.path for pf in parsed} | set(deleted):
+            gone.update(_current_versions(ctx, rel_path))
+        kinds = LazyKinds(ctx, gone)
         for pf in parsed:
             for node in pf.nodes:
                 kinds[node.id] = (node.kind, pf.language)
@@ -499,13 +711,17 @@ class _Run:
         changed_ids: set[str] = set()
         added_ids: set[str] = set()
         for pf in parsed:
-            self._update_versions(pf, changed_ids, added_ids, pf.language)
+            file_changed: set[str] = set()
+            self._update_versions(pf, file_changed, added_ids, pf.language)
+            if pf.path not in same_interface:
+                changed_ids |= file_changed
         for rel_path in deleted:
             for node_id, row in _current_versions(ctx, rel_path).items():
                 self._close_version(row["rowid"])
                 report.deleted.append(node_id)
                 changed_ids.add(node_id)
             conn.execute("DELETE FROM files WHERE path = ? AND branch = ?", (rel_path, ctx.branch))
+            pass1_cache.forget(conn, ctx.branch, rel_path)
             report.files_deleted += 1
 
         # Which files must be resolved again.
@@ -523,7 +739,7 @@ class _Run:
             to_resolve,
             kinds,
             lookup_module=self.lookup_module,
-            module_paths=lambda: _current_module_ids(ctx),
+            module_paths=self.stored_ids or StoredModuleIds(ctx),
             aliases=lambda from_path, spec: self.configs().aliases(from_path, spec),
         )
         for node_id, kind in resolution.external.items():

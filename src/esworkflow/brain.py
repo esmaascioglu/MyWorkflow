@@ -199,6 +199,7 @@ def init_brain(cwd: Path, scopes: list[str] | None = None, *, force: bool = Fals
     if force:
         with db.transaction(conn):
             conn.execute("DELETE FROM files WHERE branch = ?", (ctx.branch,))
+            conn.execute("DELETE FROM pass1_cache WHERE branch = ?", (ctx.branch,))
     report = full_index(ctx)
     graph_stats = export_graph(ctx, graph_json_path(ctx))
     stages["graph"] = time.perf_counter() - t0
@@ -234,6 +235,7 @@ def clear_for_rebuild(ctx: Ctx, *, drop_caches: bool = False) -> None:
     embedding and enrichment caches."""
     with db.transaction(ctx.conn):
         ctx.conn.execute("DELETE FROM files WHERE branch = ?", (ctx.branch,))
+        ctx.conn.execute("DELETE FROM pass1_cache WHERE branch = ?", (ctx.branch,))
         ctx.conn.execute("DELETE FROM card_cache")
         ctx.conn.execute("DELETE FROM chunk_vectors")
         if drop_caches:

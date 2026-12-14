@@ -93,6 +93,8 @@ def test_broken_query_file_fails_open(polyglot_brain, monkeypatch, tmp_path):
     queries = tmp_path / "typescript" / "queries"
     queries.mkdir(parents=True)
     (queries / "definitions.scm").write_text("(function_declaration name: (nonsense) @n\n")
+    real = treesitter.QUERIES / "typescript" / "queries" / "references.scm"
+    (queries / "references.scm").write_text(real.read_text())  # compiled with definitions
     monkeypatch.setattr(treesitter, "QUERIES", tmp_path)
     treesitter.clear_caches()  # the brain's first index compiled the real query
     path = polyglot_brain.repo / "apps/polyglot/report.ts"

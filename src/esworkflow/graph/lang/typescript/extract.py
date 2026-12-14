@@ -20,7 +20,9 @@ from dataclasses import dataclass
 from esworkflow.graph.lang import PARSER_UNAVAILABLE, treesitter
 from esworkflow.graph.model import Node, ParsedFile, content_hash
 
-FOLDER = "typescript"  # graph/lang/typescript/queries/
+FOLDER = "typescript"
+# One compiled query per grammar for both files (capture names are distinct).
+QUERY = "definitions+references"
 _LINE = re.compile(r"[^\n]*\n|[^\n]+$")
 
 
@@ -176,10 +178,12 @@ class _Extractor:
     # ---- definitions ---------------------------------------------------------------------
 
     def candidates(self, root) -> list[_Def]:
-        query = treesitter.query(self.grammar, FOLDER, "definitions")
+        query = treesitter.query(self.grammar, FOLDER, QUERY)
         found: list[_Def] = []
         for _pattern, caps in treesitter.matches(query, root):
-            label = next(k for k in caps if k.startswith("definition."))
+            label = next((k for k in caps if k.startswith("definition.")), None)
+            if label is None:
+                continue  # a pattern of references.scm (one compiled query holds both)
             node = caps[label][0]
             name_node = (caps.get("name") or [None])[0]
             value = (caps.get("value") or [None])[0]

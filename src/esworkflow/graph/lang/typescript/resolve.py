@@ -74,6 +74,28 @@ def relative_base(from_path: str, spec: str) -> str | None:
     return joined
 
 
+class _WithParsed:
+    """Kinds of the parsed files first, then the lookup-only view of the index."""
+
+    def __init__(self, known, parsed: list[ParsedFile]):
+        self.known = known
+        self.own = {n.id: n.kind for pf in parsed for n in pf.nodes}
+
+    def get(self, node_id, default=None):
+        if node_id in self.own:
+            return self.own[node_id]
+        return self.known.get(node_id, default)
+
+    def __contains__(self, node_id) -> bool:
+        return self.get(node_id) is not None
+
+    def __getitem__(self, node_id):
+        found = self.get(node_id)
+        if found is None:
+            raise KeyError(node_id)
+        return found
+
+
 class _TsResolver(_Resolver):
     def __init__(
         self,
@@ -83,7 +105,12 @@ class _TsResolver(_Resolver):
         module_paths: Mapping[str, str] | Callable[[], Mapping[str, str]] | None,
         aliases: AliasLookup | None,
     ):
-        super().__init__(parsed, known, lookup_module)
+        if hasattr(known, "get") and not isinstance(known, Mapping):
+            # A lookup-only view of the index (large repositories): never copied or iterated.
+            super().__init__(parsed, {}, lookup_module)
+            self.kinds = _WithParsed(known, parsed)
+        else:
+            super().__init__(parsed, known, lookup_module)
         self._paths_source = module_paths
         self._paths: Mapping[str, str] | None = None
         self.aliases = aliases

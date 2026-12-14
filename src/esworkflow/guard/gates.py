@@ -287,7 +287,9 @@ def _post_edit(ctx, req: EditRequest) -> GateDecision:
                 (req.session_id, node_id, change, report.snapshot_id, now),
             )
     changed = [n for n, _ in changes]
-    result = impact_of_nodes(ctx, [n for n, c in changes if c != "deleted"], hops=1)
+    result = impact_of_nodes(
+        ctx, [n for n, c in changes if c != "deleted"], hops=1, flagged_only=True
+    )
     flagged = [r for r in result.rows if r.flag and r.direction == "caller"]
     if not flagged:
         return GateDecision("allow", None, None, changed)
