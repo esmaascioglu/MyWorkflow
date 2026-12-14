@@ -25,8 +25,9 @@ These rules come from the product spec.
 **Product**
 
 - EsWorkflow is a personal, project-agnostic developer tool. It is not tied to any employer,
-  repository or hardware. The unit-test fixture uses the invented project `shop`. The acceptance
-  runs use the developer's test project (see the test project rules below).
+  repository or hardware. The unit-test fixture uses the invented project `shop`. From sprint 5 on,
+  the acceptance runs use public open-source projects cloned at pinned commits (see the test
+  project rules below).
 - It runs on macOS (arm64 and x86_64) and Linux. No code path may depend on one operating system,
   one CPU or a GPU. Use `pathlib` for paths. The only external program the core may call is `git`.
   The one exception: the embedding server `start_command` the developer sets in `.es/config.toml`
@@ -100,4 +101,9 @@ These rules come from the product spec.
     `ES_TEST_PROJECT_TS`. It is a clone of a public project at a pinned commit (sprint 5,
     section 8). Rules 1 to 10 apply to it, except rule 6: it has no virtual environment, and its
     dependencies are never installed, so `node_modules` does not exist there.
+12. From sprint 5 on, the Python test project is also a public project cloned at a pinned commit
+    (Sphinx, sprint 5 section 8), chosen by the developer's request, instead of the developer's own
+    project. Rules 1 to 10 apply, with these differences: there is no virtual environment and its
+    dependencies are never installed; its test suite is not run; and because both projects are
+    public, `docs/test-runs/sprint-N.md` may name them, their commits and their code.
 

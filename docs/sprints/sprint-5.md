@@ -628,9 +628,30 @@ commit. Notes that name its code still go to `.es/logs/acceptance-sprint-5.md` i
 
 ### Regression run on the Python test project (`ES_TEST_PROJECT`)
 
-1. Install the new version without the extra. Run `es index`. Node, edge and file counts equal
-   the last sprint 4 run, unless the project changed since; if it did, compare with
-   `es index --rebuild` on the sprint 4 version.
+Changed 2026-12-14 at the developer's request: the Python test project is a public project too,
+so that every acceptance run can be repeated by anyone.
+
+| Property | Value (checked 2026-12-14 with the GitHub API) |
+|---|---|
+| Repository | https://github.com/sphinx-doc/sphinx |
+| License | BSD 2-Clause |
+| Pinned commit | `7b2c103eaa4cabf0ac47224c444cf0cbc7c745e5` (release `v9.2.0`, 2026-10-21) |
+| Size | about 2,060 files; 775 `.py`, 156 `.js` (themes, search and vendored files), no `.ts` |
+| Why | A well-known, medium-sized Python code base with packages, tests, decorators and dynamic code, and JavaScript beside it for the polyglot count |
+
+```text
+export ES_TEST_PROJECT=~/es-acceptance/sphinx
+git clone https://github.com/sphinx-doc/sphinx.git "$ES_TEST_PROJECT"
+cd "$ES_TEST_PROJECT"
+git switch --detach 7b2c103eaa4cabf0ac47224c444cf0cbc7c745e5
+git switch -c es-workflow-test
+```
+
+Its dependencies are not installed and its test suite is not run. The project was not indexed
+by sprint 4, so step 1 compares with the sprint 4 code (`v0.1.0`) on the same clone.
+
+1. Index the clone with the sprint 4 code (`v0.1.0`, a separate install) and with the new
+   version without the extra. Node, edge and file counts, and the graph snapshot, are equal.
 2. Install with the extra. If the project contains TypeScript or JavaScript files, enable those
    languages and record their counts only. Python counts stay the same.
 3. Python hook p95 within 5 ms of sprint 4.
