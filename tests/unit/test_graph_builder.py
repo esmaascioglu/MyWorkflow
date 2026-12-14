@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from esworkflow.graph.builder import module_id_for, parse_file, parse_source
-from esworkflow.graph.resolve import resolve_full
+from esworkflow.graph.lang.python.builder import module_id_for, parse_file, parse_source
+from esworkflow.graph.lang.python.resolve import resolve_full
 
 ROOT = Path(__file__).resolve().parents[1] / "fixtures" / "sample_repo"
 SRC = Path(__file__).resolve().parents[2] / "src" / "esworkflow"

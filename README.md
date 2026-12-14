@@ -1,7 +1,7 @@
 # EsWorkflow
 
-A local "brain" for AI coding agents (Claude Code and Codex) working on Python code. It turns the
-codebase into a code graph with history, keeps a vault of short notes about it, and uses both to
+A local "brain" for AI coding agents (Claude Code and Codex) working on Python, TypeScript and
+JavaScript code. It turns the codebase into a code graph with history, keeps a vault of short notes about it, and uses both to
 guard the agent's edits:
 
 - code you flag **red** stops the agent and asks you before it is edited;
@@ -13,7 +13,7 @@ guard the agent's edits:
 Everything stays on your machine, in one folder that git ignores. EsWorkflow never changes a file
 that git tracks, and it never imports or runs the code it indexes: it parses files as text.
 
-Version 0.1.0. Design: `docs/product-spec.md`; internals: `docs/ARCHITECTURE.md`; changes:
+Version 0.2.0. Design: `docs/product-spec.md`; internals: `docs/ARCHITECTURE.md`; changes:
 `CHANGELOG.md`.
 
 ## Install
@@ -21,18 +21,37 @@ Version 0.1.0. Design: `docs/product-spec.md`; internals: `docs/ARCHITECTURE.md`
 Python 3.11 or newer and `git`. macOS (arm64, x86_64) and Linux.
 
 ```sh
-uv tool install .          # installs the `es`, `es-hook` and `es-mcp` commands
+uv tool install .                  # installs the `es`, `es-hook` and `es-mcp` commands
+uv tool install '.[typescript]'    # the same, plus TypeScript and JavaScript
 es --version
 ```
 
-For development: `uv sync && uv run es --version`.
+For development: `uv sync && uv run es --version` (add `--extra typescript` for the second
+language family).
+
+The `typescript` extra installs `tree-sitter` and its TypeScript and JavaScript grammars as
+wheels (macOS arm64 and x86_64, Linux). Without it, TypeScript and JavaScript files are skipped
+and counted, path rules still apply to them, and `es status` shows the install command. Python
+files never load tree-sitter.
+
+## Languages
+
+| Language | Level | What works | Known gaps |
+|---|---|---|---|
+| Python | 3, project-aware | Modules, classes, functions, methods; imports (source roots, relative imports, re-exports), calls, `self`/`super`, inheritance, local instances; tests (pytest) with run commands | Dynamic dispatch, `getattr`, decorators that replace functions, dependency injection; syntax newer than the Python that runs EsWorkflow (the index report says which Python to use) |
+| TypeScript, JavaScript (extra `typescript`) | 3, project-aware | Functions, `const` arrows, classes, methods, interfaces and enums; relative imports with the TypeScript extension rules, `index` files, `export ... from` and `export *`, `const` aliases, CommonJS `require`; calls, `new`, JSX components, `this`/`super`, `extends`; `tsconfig.json`/`jsconfig.json` `paths` and file lists; test files (`*.test.*`, `*.spec.*`, `__tests__/`) in review packets | No type inference (method calls on parameters and on call results stay unresolved); `extends`, project references, workspaces and package `exports` are not followed; `module.exports`; no type-level edges; Vue and Svelte files; tests are listed without a run command |
+
+Levels: 0 path rules only, 1 structure (nodes, no call edges), 2 calls through relative
+imports, 3 project-aware (the project's own module resolution, read from its configuration).
+TypeScript and JavaScript import each other; there are no edges between Python and them. To add a
+language: `docs/adding-a-language.md`.
 
 Vectors (optional, see below) need a Python that can load SQLite extensions. The python.org macOS
 installers cannot; a Python from `uv python install` or Homebrew can.
 
 ## Quick start
 
-Inside a git repository with Python code:
+Inside a git repository with Python, TypeScript or JavaScript code:
 
 ```text
 es init --scope apps/shop     # .es/, the code graph, a skeleton vault, a keyword index
@@ -45,6 +64,11 @@ es cc                         # Claude Code with the brain attached
 
 `--scope` may be given several times and defaults to the whole repository. Every command has
 `--help` with an example.
+
+`es init` enables each language it finds whose parser is installed (`[project] languages` in
+`.es/config.toml`) and prints files, nodes, edges and the share of resolved call targets per
+language. TypeScript path aliases from `tsconfig.json` are followed by default
+(`[typescript] path_aliases = false` turns that off).
 
 ## Working with Claude Code
 
@@ -217,12 +241,13 @@ uv tool uninstall esworkflow
 
 - The graph is static: calls through dynamic dispatch, `getattr`, decorators that replace
   functions or dependency injection are not seen. Treat impact as a lower bound.
-- Python only.
+- Python, TypeScript and JavaScript only (see Languages). A language needs its parser: the
+  `typescript` extra for TypeScript and JavaScript.
 - The MCP server gets no session id from the client: it uses the newest open session of that
   client in the worktree. Run parallel sessions of the same client in separate worktrees
   (`git worktree add`).
-- Hook latency is mostly Python start-up (about 100 ms); p95 is 120–180 ms on the repositories
-  measured.
+- Hook latency is mostly Python start-up (about 100 ms); p95 is 110–185 ms on the repositories
+  measured, Python and TypeScript (`docs/test-runs/sprint-5.md`).
 
 ## Development
 
@@ -233,7 +258,8 @@ uv run ruff check .
 uv run ruff format .
 uv run python scripts/bench_hook.py                      # hook latency (median, p95)
 uv run python scripts/make_synthetic_repo.py /tmp/synth  # a 2,000-module repository
+uv run python scripts/make_synthetic_repo.py /tmp/synth-ts --language typescript
 ```
 
 Plans: `docs/sprints/`. Decisions and measurements: `docs/DECISIONS.md`. Acceptance runs:
-`docs/test-runs/`.
+`docs/test-runs/`. Adding a language: `docs/adding-a-language.md`.
