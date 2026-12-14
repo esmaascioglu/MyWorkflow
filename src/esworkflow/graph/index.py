@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import posixpath
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,6 +29,7 @@ from esworkflow.graph.lang import (
     language_for,
 )
 from esworkflow.graph.lang.python.resolve import Resolution
+from esworkflow.graph.lang.typescript.tsconfig import CONFIG_NAMES
 from esworkflow.graph.model import UNRESOLVED_PREFIX, Edge, Node, ParsedFile
 from esworkflow.graph.scope import in_scope, path_in_scope
 from esworkflow.timeutil import utc_now
@@ -54,6 +56,7 @@ class IndexReport:
     errors: dict[str, str] = field(default_factory=dict)
     skipped: dict[str, int] = field(default_factory=dict)  # language -> files whose parser is
     # not installed (counted by full walks: `es init`, `es index`)
+    notes: list[str] = field(default_factory=list)  # one line each, for the report
 
     @property
     def changed(self) -> bool:
@@ -71,6 +74,7 @@ def file_hash(data: bytes) -> str:
 class Scan:
     files: list[str]  # files to index: enabled languages whose parser is installed
     by_language: dict[str, int]  # every source file of a registered language under the scope
+    configs: list[str] = field(default_factory=list)  # tsconfig.json / jsconfig.json files
 
     @property
     def skipped(self) -> dict[str, int]:
@@ -86,14 +90,20 @@ def scan(ctx) -> Scan:
     """One walk over the scope: the files to index, and every source file by language."""
     files: list[str] = []
     counts: dict[str, int] = {}
-    for rel in _walk(ctx, {ext for lang in REGISTRY.values() for ext in lang.extensions}):
+    configs: list[str] = []
+    wanted = {ext for lang in REGISTRY.values() for ext in lang.extensions}
+    for rel in _walk(ctx, wanted, CONFIG_NAMES):
+        if rel.rsplit("/", 1)[-1] in CONFIG_NAMES:
+            if not any(globs.match(rel, pattern) for pattern in ctx.config.exclude):
+                configs.append(rel)
+            continue
         language = language_for(rel)
         if language is None or not path_in_scope(ctx, rel):
             continue
         counts[language.name] = counts.get(language.name, 0) + 1
         if in_scope(ctx, rel):
             files.append(rel)
-    return Scan(files=files, by_language=counts)
+    return Scan(files=files, by_language=counts, configs=configs)
 
 
 def collect_files(ctx) -> list[str]:
@@ -103,9 +113,9 @@ def collect_files(ctx) -> list[str]:
     return [rel for rel in _walk(ctx, wanted) if in_scope(ctx, rel)]
 
 
-def _walk(ctx, wanted: set[str]) -> list[str]:
-    """Files with one of the `wanted` extensions under the scope folders, sorted; excluded
-    folders are not entered."""
+def _walk(ctx, wanted: set[str], names=()) -> list[str]:
+    """Files with one of the `wanted` extensions (or one of the file `names`) under the scope
+    folders, sorted; excluded folders are not entered."""
     found: set[str] = set()
     root = ctx.root
     for scope in ctx.config.scope:
@@ -122,7 +132,7 @@ def _walk(ctx, wanted: set[str]) -> list[str]:
                 keep.append(name)
             dirnames[:] = sorted(keep)
             for name in filenames:
-                if extension_of(name) in wanted:
+                if extension_of(name) in wanted or name in names:
                     found.add(rel_dir + name)
     return sorted(found)
 
@@ -313,6 +323,8 @@ class _Run:
         self._module_paths: dict[str, str] | None = None
         self.ids: dict[str, str] | None = None  # module ids, when non-Python files take part
         self._configs = None
+        self.re_resolve: set[str] = set()  # files to resolve again without a change (config)
+        self.after_commit: list = []  # run after the index is written (meta records)
         # hooks (a session) parse one file within the hook budget; other runs get more time
         self.limit_ms = HOOK_PARSE_LIMIT_MS if session_id else INDEX_PARSE_LIMIT_MS
 
@@ -321,7 +333,11 @@ class _Run:
         if self._configs is None:
             from esworkflow.graph.lang.typescript.tsconfig import Configs
 
-            self._configs = Configs(self.ctx.root, tuple(self.ctx.config.scope), follow=False)
+            self._configs = Configs(
+                self.ctx.root,
+                tuple(self.ctx.config.scope),
+                follow=self.ctx.config.path_aliases,
+            )
         return self._configs
 
     def snapshot(self) -> int:
@@ -422,9 +438,13 @@ class _Run:
             )
         deleted = sorted({p for p in deleted if p in stored})
 
-        if to_parse or deleted:
+        self.re_resolve &= set(stored)
+        if to_parse or deleted or self.re_resolve:
             with db.transaction(self.conn):
                 self._apply(to_parse, deleted)
+        for action in self.after_commit:
+            with db.transaction(self.conn):
+                action()
         report.snapshot_id = self.snapshot_id
         if report.added or report.modified or report.deleted:
             from esworkflow.vault.stale import detect_stale
@@ -491,6 +511,7 @@ class _Run:
         # Which files must be resolved again.
         resolve_paths = {pf.path for pf in parsed}
         resolve_paths |= self._dependent_paths(changed_ids, added_ids)
+        resolve_paths |= self.re_resolve
         resolve_paths -= set(deleted)
         to_resolve = [pf for pf in parsed]
         for rel_path in sorted(resolve_paths - {pf.path for pf in parsed}):
@@ -503,7 +524,7 @@ class _Run:
             kinds,
             lookup_module=self.lookup_module,
             module_paths=lambda: _current_module_ids(ctx),
-            aliases=self.configs().aliases,
+            aliases=lambda from_path, spec: self.configs().aliases(from_path, spec),
         )
         for node_id, kind in resolution.external.items():
             conn.execute(
@@ -807,13 +828,77 @@ def language_stats(ctx) -> dict[str, dict]:
     return {k: v for k, v in stats.items() if k != "?"}
 
 
+CONFIGS_KEY = "ts_configs:"  # meta key prefix, per branch: path aliases state of the last walk
+
+
+def _config_state(ctx, found: Scan) -> dict[str, str]:
+    """Hash of every tsconfig.json and jsconfig.json under the scope, and the option."""
+    state = {"path_aliases": str(ctx.config.path_aliases)}
+    for rel in found.configs:
+        try:
+            state[rel] = file_hash((ctx.root / rel).read_bytes())
+        except OSError:
+            continue
+    return state
+
+
+def _check_configs(ctx, run: _Run, found: Scan) -> None:
+    """Full walks only (never hooks): files governed by a config that changed since the last
+    walk are resolved again; a config with `extends` or an error is reported once."""
+    import json
+
+    from esworkflow.graph.lang.typescript import FAMILY
+
+    if not any(lang.family == FAMILY and lang.available() for lang in _enabled(ctx)):
+        return  # without the extra, config files are never read (I2)
+    from esworkflow.graph.lang.typescript.tsconfig import read_config
+
+    state = _config_state(ctx, found)
+    row = ctx.conn.execute(
+        "SELECT value FROM meta WHERE key = ?", (CONFIGS_KEY + ctx.branch,)
+    ).fetchone()
+    try:
+        old = json.loads(row[0]) if row else None
+    except ValueError:
+        old = {}
+    for rel in found.configs:
+        config = read_config(ctx.root, rel)
+        if config.error:
+            run.report.notes.append(f"{rel}: not read ({config.error}); its aliases are not used")
+        elif config.extends:
+            run.report.notes.append(
+                f"{rel}: `extends` is not followed; only its own baseUrl and paths are used"
+            )
+    if old is not None and old != state:
+        family_files = [
+            p for p in _stored_hashes(ctx) if (lang := language_for(p)) and lang.family == FAMILY
+        ]
+        if old.get("path_aliases") != state["path_aliases"]:
+            run.re_resolve |= set(family_files)
+        else:
+            changed = {k for k in set(old) | set(state) if old.get(k) != state.get(k)}
+            folders = {posixpath.dirname(k) for k in changed}
+            run.re_resolve |= {
+                p for p in family_files if any(not f or p.startswith(f + "/") for f in folders)
+            }
+    run.after_commit.append(
+        lambda: ctx.conn.execute(
+            "INSERT INTO meta(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (CONFIGS_KEY + ctx.branch, json.dumps(state, sort_keys=True)),
+        )
+    )
+
+
 def full_index(ctx, *, session_id: str | None = None) -> IndexReport:
     seed_branch(ctx)
     found = scan(ctx)
     files = found.files
     present = set(files)
     gone = [p for p in _stored_hashes(ctx) if p not in present]
-    report = _Run(ctx, "full", session_id).run(files, gone)
+    run = _Run(ctx, "full", session_id)
+    _check_configs(ctx, run, found)
+    report = run.run(files, gone)
     _record_skipped(ctx, report, found)
     if report.files_parsed:
         ctx.conn.execute("ANALYZE")  # statistics for the query planner (tens of ms)
@@ -856,7 +941,9 @@ def sync_with_git(ctx) -> IndexReport:
             differing.append(rel_path)
     present = set(files)
     gone = [p for p in stored if p not in present]
-    report = _Run(ctx, "incremental", None).run(differing, gone)
+    run = _Run(ctx, "incremental", None)
+    _check_configs(ctx, run, found)
+    report = run.run(differing, gone)
     report.files_seen = len(files)
     report.cache_hits = len(files) - len(differing)
     _record_skipped(ctx, report, found)

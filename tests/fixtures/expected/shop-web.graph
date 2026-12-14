@@ -29,8 +29,8 @@ edge calls tests.__tests__.money_spec -> unresolved:test
 edge calls tests.cart_test -> npm:vitest.describe
 edge calls tests.cart_test -> npm:vitest.expect
 edge calls tests.cart_test -> npm:vitest.it
-edge calls tests.cart_test -> unresolved:Cart
-edge calls tests.cart_test -> unresolved:cart.add
+edge calls tests.cart_test -> src.cart.cart.Cart
+edge calls tests.cart_test -> src.cart.cart.Cart.add
 edge calls tests.cart_test -> unresolved:expect(cart.size).toBe
 edge contains src.api.client -> src.api.client.fetchOffer
 edge contains src.api.offers -> src.api.offers.bestOffer
@@ -69,14 +69,14 @@ edge imports src.cart.index -> src.cart.cart
 edge imports src.cart.index -> src.cart.total
 edge imports src.index -> src.cart.index
 edge imports src.index -> src.money
+edge imports src.ui.CartView -> src.cart.index
 edge imports src.ui.CartView -> src.ui.Badge
-edge imports src.ui.CartView -> unresolved:@shop/cart
 edge imports tests.__tests__.money_spec -> npm:@testing-library/react
 edge imports tests.__tests__.money_spec -> src.index
 edge imports tests.__tests__.money_spec -> src.money
 edge imports tests.__tests__.money_spec -> src.ui.CartView
 edge imports tests.cart_test -> npm:vitest
-edge imports tests.cart_test -> unresolved:@shop/cart/cart
+edge imports tests.cart_test -> src.cart.cart
 edge inherits src.cart.cart.Cart -> src.cart.base.BaseCart
 edge references src.cart.cart.Cart -> src.cart.total.Priced
 node src.api.client module apps/shop-web/src/api/client.js:1-10

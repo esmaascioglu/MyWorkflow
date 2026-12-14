@@ -196,8 +196,6 @@ def test_what_is_not_linked(shop_web_brain):
     b = shop_web_brain
     # `label` is provided by two `export *` sources of src/cart/index.ts: ambiguous
     assert "unresolved:label" in _edges(b, "src.api.offers.bestOffer")
-    # an alias import stays unresolved until path aliases are followed (step 8)
-    assert "unresolved:@shop/cart" in _edges(b, "src.ui.CartView", "imports")
     # packages and globals are externals, never internal guesses
     assert "npm:vitest.describe" in _edges(b, "tests.cart_test")
     assert _edges(b, "src.cart.cart.Cart.#log") == ["js:console.log"]
@@ -269,3 +267,80 @@ def test_tsconfig_jsonc_and_patterns(tmp_path):
     assert configs.aliases("web/src/a.ts", "./y") is None
     assert configs.governing("web/src/deep/a.ts").extends
     assert Configs(tmp_path, ("web",), follow=False).aliases("web/a.ts", "y") == []
+
+
+# ---- step 8: path aliases ------------------------------------------------------------------
+
+
+def test_path_aliases_resolve(shop_web_brain):
+    b = shop_web_brain
+    assert _edges(b, "src.ui.CartView", "imports") == ["src.cart.index", "src.ui.Badge"]
+    assert "src.cart.cart" in _edges(b, "tests.cart_test", "imports")
+    assert "src.cart.cart.Cart.add" in _edges(b, "tests.cart_test")
+    from esworkflow.graph.query import tests_for
+
+    assert tests_for(b.ctx, "src.cart.cart.Cart.add") == ["tests.cart_test"]
+
+
+def _set_aliases(brain, value: bool) -> None:
+    from esworkflow import config as cfg
+
+    path = brain.ctx.brain / "config.toml"
+    text = path.read_text().split("\n[typescript]\n")[0].rstrip("\n")
+    path.write_text(f"{text}\n\n[typescript]\npath_aliases = {str(value).lower()}\n")
+    brain.ctx.config = cfg.load_file(path)
+    assert brain.ctx.config.path_aliases is value
+
+
+def test_path_aliases_off_then_on(shop_web_brain):
+    from esworkflow.graph.index import full_index
+
+    b = shop_web_brain
+    _set_aliases(b, False)
+    full_index(b.ctx)
+    assert "unresolved:@shop/cart" in _edges(b, "src.ui.CartView", "imports")
+    assert "unresolved:Cart" in _edges(b, "tests.cart_test")
+    _set_aliases(b, True)
+    full_index(b.ctx)
+    assert "src.cart.index" in _edges(b, "src.ui.CartView", "imports")
+    assert "src.cart.cart.Cart" in _edges(b, "tests.cart_test")
+
+
+def test_a_config_change_re_resolves_the_files_it_governs(shop_web_brain):
+    from esworkflow.graph.index import full_index, index_files
+
+    b = shop_web_brain
+    config = b.repo / "apps/shop-web/tsconfig.json"
+    original = config.read_text()
+    config.write_text(original.replace('"@shop/*"', '"@store/*"'))
+    # a hook (an edit of another file) does not read the change into other files
+    index_files(b.ctx, ["apps/shop-web/src/money.ts"], session_id="s1")
+    assert "src.cart.index" in _edges(b, "src.ui.CartView", "imports")
+    report = full_index(b.ctx)
+    assert report.files_parsed == 0  # resolved again, not parsed again
+    assert _edges(b, "src.ui.CartView", "imports") == ["npm:@shop/cart", "src.ui.Badge"]
+    config.write_text(original)
+    full_index(b.ctx)
+    assert "src.cart.index" in _edges(b, "src.ui.CartView", "imports")
+
+
+def test_extends_is_reported_once_and_does_not_raise(shop_web_brain):
+    from esworkflow.graph.index import full_index
+
+    b = shop_web_brain
+    extra = b.repo / "apps/shop-web/tests/tsconfig.json"
+    extra.write_text('{ "extends": "../tsconfig.json", // JSONC\n }')
+    broken = b.repo / "apps/shop-web/src/api/jsconfig.json"
+    broken.write_text("{ not json")
+    try:
+        report = full_index(b.ctx)
+        notes = [n for n in report.notes if "tsconfig" in n or "jsconfig" in n]
+        assert len([n for n in notes if "extends" in n]) == 1
+        assert any("src/api/jsconfig.json: not read" in n for n in notes)
+        # the nearer config has no paths: the alias of the parent config does not apply
+        assert "npm:@shop/cart/cart" in _edges(b, "tests.cart_test", "imports")
+    finally:
+        extra.unlink()
+        broken.unlink()
+    full_index(b.ctx)
+    assert "src.cart.cart" in _edges(b, "tests.cart_test", "imports")

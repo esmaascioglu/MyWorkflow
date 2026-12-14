@@ -90,6 +90,8 @@ def print_index_report(report, title: str = "index") -> None:
     )
     for path, error in sorted(report.errors.items()):
         click.echo(f"  syntax error in {path}: {error}")
+    for note in getattr(report, "notes", []):
+        click.echo(f"  {note}")
     for language, n in sorted(getattr(report, "skipped", {}).items()):
         click.echo(f"  skipped {n} {language} file(s): the parser is not installed")
 

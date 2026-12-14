@@ -302,3 +302,20 @@ def test_i2_enabled_typescript_without_the_extra_never_raises(polyglot_brain, no
         "SELECT count(*) FROM hook_log WHERE session_id = 'i2-ts' AND error IS NOT NULL"
     ).fetchone()[0]
     assert errors == 0
+
+
+def test_i2_without_the_extra_config_files_are_never_read(shop_web_brain, no_extra, monkeypatch):
+    """Even with TypeScript enabled and a tsconfig.json in the scope."""
+    from esworkflow.graph.index import full_index, sync_with_git
+    from esworkflow.graph.lang.typescript import tsconfig
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("a config file was read without the extra")
+
+    monkeypatch.setattr(tsconfig, "read_config", never)
+    monkeypatch.setattr(tsconfig.Configs, "governing", never)
+    ctx = shop_web_brain.ctx
+    config = shop_web_brain.repo / "apps/shop-web/tsconfig.json"
+    config.write_text(config.read_text().replace('"@shop/*"', '"@store/*"'))
+    assert full_index(ctx).notes == []
+    sync_with_git(ctx)

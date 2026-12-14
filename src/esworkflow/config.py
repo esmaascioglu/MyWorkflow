@@ -60,6 +60,9 @@ OPTIONAL_SECTIONS = """
 # [stale]
 # similarity_threshold = 0.0             # 0 disables the vector signal
 #
+# [typescript]
+# path_aliases = true                    # follow compilerOptions.paths of tsconfig.json
+#
 # [enrich]
 # enabled = false                        # sends code to your agent provider when on
 # command = ["claude", "-p", "--output-format", "json", "--tools", "",
@@ -194,6 +197,11 @@ class Config:
         )
 
     @property
+    def path_aliases(self) -> bool:
+        """Follow the path aliases of tsconfig.json / jsconfig.json (sprint 5)."""
+        return bool(self.section("typescript").get("path_aliases", True))
+
+    @property
     def enrich_max_nodes(self) -> int:
         return int(self.section("enrich").get("max_nodes", 200))
 
@@ -241,7 +249,8 @@ def save_file(path: Path, config: Config, *, with_optional: bool = False) -> Non
     import tomli_w
 
     text = tomli_w.dumps(config.to_dict())
-    if with_optional and not any(k in config.raw for k in ("embed", "search", "stale", "enrich")):
+    optional = ("embed", "search", "stale", "typescript", "enrich")
+    if with_optional and not any(k in config.raw for k in optional):
         text = text.rstrip("\n") + "\n" + OPTIONAL_SECTIONS
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text, encoding="utf-8")
