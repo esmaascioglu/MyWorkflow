@@ -167,6 +167,7 @@ def test_impact_check_and_review_on_typescript(shop_web_brain, monkeypatch):
 
 @pytest.mark.parametrize("client", ["claude", "codex"])
 def test_i5_python_and_typescript_in_one_session(polyglot_brain, client):
+    pytest.importorskip("tree_sitter")
     b = polyglot_brain
     set_flag(b.ctx, ADD, "red", "the cart contract", "cli")
     set_flag(b.ctx, "shop.api.routes.get_offer", "red", "public offer endpoint", "cli")
