@@ -9,7 +9,6 @@ from esworkflow import db
 from esworkflow.cards.card import Card, build_card
 from esworkflow.timeutil import utc_now
 
-
 # Changes when the card text changes for the same node version (sprint 5: language and source
 # kind in the header), so cards cached by an older version are rebuilt.
 CARD_FORMAT = "2"
